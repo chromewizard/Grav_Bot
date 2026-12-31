@@ -1,6 +1,12 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('gravbot', {
+  listTeams: () => ipcRenderer.invoke('gb:list-teams'),
+  openTeam: request => ipcRenderer.invoke('gb:open-team',request),
+  openBoard: () => ipcRenderer.invoke('gb:open-board'),
+  getProviderCatalog: () => ipcRenderer.invoke('gb:get-provider-catalog'),
+  planTask: payload => ipcRenderer.invoke('gb:plan-task', payload),
+  applyPlan: payload => ipcRenderer.invoke('gb:apply-plan', payload),
   getInitialState: () => ipcRenderer.invoke('gb:get-initial-state'),
   sendMessage: (payload) => ipcRenderer.invoke('gb:send-message', payload),
   toggleReaction: (payload) => ipcRenderer.invoke('gb:toggle-reaction', payload),

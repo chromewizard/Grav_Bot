@@ -1,3 +1,4 @@
+import { createRoutePicker, setupPlanner, routeLabel } from './team-controls.mjs';
 import { createActor, mapShapeToBody, makeAppearance, renderSvgString, createAvatarController, resolveAvatar } from './avatar-engine.mjs';
 
 // Grav Bot's 26 shapes and 11 colors
@@ -38,7 +39,11 @@ const COLOR_SWATCHES = [
   { id: 'gray', label: 'Gray', hex: '#949499' }
 ];
 
+let editRoute;
+let newRoute;
+
 let state = {
+  catalog: [],
   roster: [],
   transcripts: {},
   primaryBotId: '',
@@ -565,17 +570,19 @@ function renderHeaderAndInspector() {
     headerCtrl?.poke('spin');
   };
 
-  const shortModel = (seat.model || 'gemini-4-argon-low')
-    .replace('gemini-4-argon-', 'Argon (')
-    .replace('gemini-3.8-flash-', '3.8 (')
-    .replace('claude-sonnet-5-5-', 'Sonnet 5.5 (')
-    .replace('claude-opus-5-5-', 'Opus 5.5 (')
-    .replace(/^(.*)\((low|medium|high)$/, (_, p, e) => `${p}(${e.charAt(0).toUpperCase() + e.slice(1)})`);
-
+  const route = routeLabel(state.catalog, seat);
   const baseRole = seat.isPrimary ? 'Primary Bot' : (seat.title || (seat.isGroup ? 'Group' : 'Bot'));
-  document.getElementById('activeSeatName').textContent = seat.name;
-  document.getElementById('activeSeatTitle').textContent = seat.isGroup ? baseRole : `${baseRole} · ${shortModel}`;
-  document.getElementById('activeSeatDesc').textContent = seat.description || '';
+  const name = document.getElementById('activeSeatName');
+  const subtitle = document.getElementById('activeSeatTitle');
+  const desc = document.getElementById('activeSeatDesc');
+  const badge = document.getElementById('engineBadge');
+  const usesMembers = seat.isGroup && seat.memberIds?.length;
+  name.title = name.textContent = seat.name;
+  subtitle.title = subtitle.textContent = baseRole;
+  desc.textContent = usesMembers ? 'Responding members use their own settings' : route.full;
+  desc.title = [desc.textContent, seat.description].filter(Boolean).join(' · ');
+  badge.textContent = usesMembers ? 'Group' : route.provider;
+  badge.title = 'Edit platform and model · ' + desc.textContent;
 
   const composer = document.getElementById('composerInput');
   composer.placeholder = `Message ${seat.name}…`;
@@ -614,10 +621,7 @@ function renderHeaderAndInspector() {
   // Inspector Form Fields
   document.getElementById('editBotName').value = seat.name || '';
   document.getElementById('editBotTitle').value = seat.title || '';
-  const modelSel = document.getElementById('editBotModel');
-  if (modelSel) {
-    modelSel.value = seat.model || 'gemini-4-argon-low';
-  }
+  editRoute.load(seat);
   document.getElementById('editBotDesc').value = seat.description || '';
   document.getElementById('editBotPrompt').value = seat.systemPrompt || '';
 
@@ -759,7 +763,7 @@ function inferVisualsFromText(text, existingImages = []) {
           seen.add(a.relPath);
           results.push({
             relPath: a.relPath,
-            url: `http://127.0.0.1:61558/workspace/${encodeURI(a.relPath)}`,
+            url: previewURL(a.relPath),
             alt: a.alt,
             width: a.width,
             height: a.height
@@ -817,7 +821,7 @@ function extractEntryDisplay(e, seat) {
     if (e.localRelPath) {
       imgs.push({
         relPath: e.localRelPath,
-        url: `http://127.0.0.1:61558/workspace/${encodeURI(e.localRelPath)}`,
+        url: previewURL(e.localRelPath),
         alt: e.file_name || 'Attached image',
         width: e.width,
         height: e.height
@@ -869,7 +873,7 @@ function extractEntryDisplay(e, seat) {
     const msgImages = (Array.isArray(m.images) ? m.images : []).map((im) => {
       const rel = im.localRelPath || '';
       const webUrl = rel
-        ? `http://127.0.0.1:61558/workspace/${encodeURI(rel)}`
+        ? previewURL(rel)
         : (im.url || '');
       return {
         relPath: rel,
@@ -911,7 +915,7 @@ function extractEntryDisplay(e, seat) {
       if (m.localRelPath) {
         msgImages.push({
           relPath: m.localRelPath,
-          url: `http://127.0.0.1:61558/workspace/${encodeURI(m.localRelPath)}`,
+          url: previewURL(m.localRelPath),
           alt: m.file_name || 'Attachment'
         });
       }
@@ -1527,11 +1531,14 @@ async function previewWorkspaceFileInline(relPath) {
 function openComputerTakeoverModal(relPathOrUrl, titleText = '') {
   const modal = document.getElementById('computerTakeoverModal');
   if (!modal) return;
+  let relPath = relPathOrUrl || activePreviewRelPath;
+  if (!relPath) {
+    showStatusToast('Choose a file to preview', 'Select a file in this team’s workspace first.');
+    return;
+  }
   modal.style.display = 'flex';
-
-  let relPath = relPathOrUrl || activePreviewRelPath || 'findrequest-ux/ux/wireframes/b1.html';
-  if (relPath.startsWith('http://127.0.0.1:61558/workspace/')) {
-    relPath = decodeURIComponent(relPath.slice('http://127.0.0.1:61558/workspace/'.length));
+  if (relPath.startsWith(previewBase)) {
+    relPath = decodeURIComponent(relPath.slice(previewBase.length));
   }
   activePreviewRelPath = relPath;
 
@@ -1578,7 +1585,7 @@ function openComputerTakeoverModal(relPathOrUrl, titleText = '') {
     titleEl.textContent = titleText ? `${titleText} (${relPath})` : `Grav Bot's Computer — ${relPath}`;
   }
   if (frameEl) {
-    const webUrl = `http://127.0.0.1:61558/workspace/${encodeURI(relPath)}`;
+    const webUrl = previewURL(relPath);
     const lower = relPath.toLowerCase();
     if (lower.endsWith('.html')) {
       frameEl.innerHTML = `<iframe sandbox="allow-scripts" src="${escapeHtml(webUrl)}" title="${escapeHtml(relPath)}"></iframe>`;
@@ -1775,6 +1782,8 @@ function openCreateModal(mode = 'bot') {
   document.getElementById('modalBotName').value = '';
   document.getElementById('modalBotTitle').value = '';
   document.getElementById('modalBotPrompt').value = '';
+  newRoute.load({ isGroup: mode === 'group' });
+  document.querySelector('#createModal .modal-body').scrollTop = 0;
 
   document.getElementById('modalBotPromptWrap').style.display = mode === 'group' ? 'none' : 'block';
   const groupWrap = document.getElementById('modalGroupMembersWrap');
@@ -2105,12 +2114,27 @@ function setupFolderAndFileDragDrop() {
   });
 }
 
+let previewBase;
+const previewURL = rel => previewBase + rel.split('/').map(encodeURIComponent).join('/');
+import { setupTeams } from './teams.mjs';
+
 async function init() {
   const initial = await window.gravbot.getInitialState();
+  previewBase = initial.previewBase;
+  setupTeams(initial.team);
   state.roster = initial.appState.roster || [];
   state.transcripts = initial.appState.transcripts || {};
   state.primaryBotId = initial.appState.primaryBotId || (state.roster[0] && state.roster[0].id);
   state.settings = initial.appSettings || {};
+  state.catalog = await window.gravbot.getProviderCatalog().catch(() => []);
+  editRoute = createRoutePicker('editBot', state, document.getElementById('btnSaveBotProfile'));
+  newRoute = createRoutePicker('modalBot', state, document.getElementById('btnConfirmCreateModal'));
+  setupPlanner(state, async () => {
+    const snapshot = await window.gravbot.getInitialState();
+    state.roster = snapshot.appState.roster;
+    renderSidebar();
+    renderHeaderAndInspector();
+  }, showStatusToast);
   state.workspaceDir = initial.workspaceDir || '';
   state.droppedDir = initial.droppedDir || '';
   state.droppedItems = initial.droppedItems || [];
@@ -2128,7 +2152,7 @@ async function init() {
 
   document.getElementById('settingAgyPath').value = state.settings.agyPath || '';
   document.getElementById('settingEffort').value = state.settings.effort || 'low';
-  document.getElementById('settingSkipPermissions').checked = state.settings.skipPermissions !== false;
+  document.getElementById('settingSkipPermissions').checked = state.settings.skipPermissions === true;
 
   const initComposer = document.getElementById('composerInput');
   if (initComposer && state.activeSeatId && state.draftBySeat[state.activeSeatId]) {
@@ -2185,7 +2209,7 @@ async function init() {
 
   // Wire Chat Visual Strip header buttons
   document.getElementById('btnOpenStripTakeover')?.addEventListener('click', () => {
-    openComputerTakeoverModal(activePreviewRelPath || 'findrequest-ux/ux/wireframes/b1.html');
+    openComputerTakeoverModal(activePreviewRelPath);
   });
   document.getElementById('btnToggleStripCollapse')?.addEventListener('click', () => {
     state.visualStripCollapsed = !state.visualStripCollapsed;
@@ -2312,6 +2336,10 @@ async function init() {
 
   // Send message (immediately aborts voice recording if active!)
   const sendAction = async () => {
+    if (state.botStatusBySeat[state.activeSeatId] === 'thinking') {
+      showStatusToast('This bot is still working', 'Send your draft after the reply arrives.');
+      return;
+    }
     if (voiceActive || voiceStarting || voiceSettling) {
       await stopVoiceStreaming({ immediate: true });
     }
@@ -2379,9 +2407,14 @@ async function init() {
     renderTokenCostUi();
   });
 
-  document.getElementById('headerIdentityClick').addEventListener('click', () => {
+  const openBotDetails = () => {
     document.getElementById('inspectorPane').classList.remove('collapsed');
-  });
+    document.querySelector('.insp-tab[data-tab="overview"]').click();
+    document.getElementById('editBotPlatform').focus();
+    document.getElementById('editBotRoute').scrollIntoView({ block: 'nearest' });
+  };
+  document.getElementById('headerIdentityClick').addEventListener('click', openBotDetails);
+  document.getElementById('engineBadge').addEventListener('click', openBotDetails);
 
   document.getElementById('btnComputerDrawer').addEventListener('click', () => {
     document.getElementById('inspectorPane').classList.remove('collapsed');
@@ -2402,7 +2435,7 @@ async function init() {
   });
 
   document.getElementById('btnOpenComputerTakeover')?.addEventListener('click', () => {
-    openComputerTakeoverModal(activePreviewRelPath || 'findrequest-ux/ux/wireframes/b1.html');
+    openComputerTakeoverModal(activePreviewRelPath);
   });
 
   document.getElementById('btnExpandFileToTakeover')?.addEventListener('click', () => {
@@ -2461,20 +2494,18 @@ async function init() {
   // Save Bot Profile
   document.getElementById('btnSaveBotProfile').addEventListener('click', async () => {
     if (!state.activeSeatId) return;
-    const chosenModel = document.getElementById('editBotModel')?.value || 'gemini-4-argon-low';
-    const chosenEffort = chosenModel.endsWith('-high') ? 'high' : (chosenModel.endsWith('-medium') ? 'medium' : 'low');
-    await window.gravbot.updateBot({
+    const result = await window.gravbot.updateBot({
       id: state.activeSeatId,
       patch: {
         name: document.getElementById('editBotName').value.trim() || 'Bot',
         title: document.getElementById('editBotTitle').value.trim(),
-        model: chosenModel,
-        effort: chosenEffort,
+        ...editRoute.value(),
         description: document.getElementById('editBotDesc').value.trim(),
         systemPrompt: document.getElementById('editBotPrompt').value.trim()
       }
     });
     const notice = document.getElementById('botSavedNotice');
+    if (!result.ok) return showStatusToast('Could not save bot', result.error || result.reason || 'Check the platform and model.');
     notice.textContent = '✓ Saved';
     setTimeout(() => { notice.textContent = ''; }, 2000);
   });
@@ -2525,6 +2556,7 @@ async function init() {
       : [];
 
     const res = await window.gravbot.createBot({
+      ...newRoute.value(),
       name,
       title,
       description: title,
@@ -2535,8 +2567,9 @@ async function init() {
       memberIds
     });
 
+    if (!res.ok) return showStatusToast('Could not create bot', res.error || res.reason || 'Check the platform and model.');
     closeCreateModal();
-    if (res.ok && res.bot) {
+    if (res.bot) {
       selectSeat(res.bot.id);
     }
   });
@@ -2550,16 +2583,20 @@ async function init() {
     };
     const res = await window.gravbot.updateSettings(patch);
     state.settings = res.appSettings;
+    state.catalog = await window.gravbot.getProviderCatalog();
+    editRoute.load({ ...editRoute.value(), isGroup: getSeatById(state.activeSeatId)?.isGroup });
     const notice = document.getElementById('settingsSavedNotice');
     notice.textContent = '✓ Saved';
     setTimeout(() => { notice.textContent = ''; }, 2000);
   });
 
   document.getElementById('btnRestoreCharacters').addEventListener('click', async () => {
+    if (!window.confirm('Replace the bots and clear conversations for this team?')) return;
     await window.gravbot.resetStudioMode('characters');
   });
 
   document.getElementById('btnResetFreshStudio').addEventListener('click', async () => {
+    if (!window.confirm('Replace the bots and clear conversations for this team?')) return;
     await window.gravbot.resetStudioMode('fresh');
   });
 

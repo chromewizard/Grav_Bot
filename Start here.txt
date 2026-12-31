@@ -1,0 +1,49 @@
+GRAV BOT TEAMS    /    0.3.0-preview.1
+Ian McLean  ·  https://github.com/chromewizard/Grav_Bot
+
+1   Try the five-file exercise
+    Open Team Board.html in a modern desktop browser. No account, model,
+    installation or real files are needed. Choose Desktop and Run audit.
+    All five files are accounted for. Card 03 is on hold, but someone
+    called it a “sent duplicate” without proving either word.
+
+    Select Remove false claim and Recheck once. Review the proposed rule
+    and exception. Approve check adds it to View team brief in that deck.
+    Retire check removes it. The board uses local rules. No AI runs.
+    If you want to keep a copy of your work, choose Export notes.
+
+2   Open the Mac app
+    The app needs an Apple silicon Mac and macOS 13 or later. Unzip the
+    download before opening Grav Bot Teams.app. You can move the app to
+    Applications. The four optional .command shortcuts open individual
+    teams. You can also use Teams inside the app.
+
+    This preview has an ad hoc signature and has not been notarized by
+    Apple. macOS may block it. Keep your security settings enabled.
+    The board works independently. Source instructions are in the README.
+
+3   Meet a team without sending anything
+    Open Teams → Local Lab, select Grav Bot and type the following.
+
+    Use Recursive Learning Audit Bot to audit the desktop plan.
+
+    Choose PM plan. Review the three suggested roles and the estimate.
+    You don't need a model to preview this plan. Open Desktop Room
+    to see who can answer. Choose Teams → Open team board to try the
+    audit. The board and app have separate storage. Copy briefs by hand.
+
+4   Try a real reply
+    Local Lab expects your own Ollama service on 127.0.0.1:11434 with
+    llama3.1:8b-instruct-q4_K_M installed. It has no cloud fallback.
+    In Desktop Room, address the bot by its full name, for example
+
+    Recursive Learning Audit Bot, check revision 1. Card 03 is on hold.
+    A note says “sent duplicate.” I have no comparison and no sent
+    message. What must I change before the parent card can pass?
+
+    Only Local Lab restricts every seat to local Ollama. Other profiles
+    can send context to external providers and use paid credits. Verify
+    the platform and model before sending. Use fictional examples.
+
+Release notes, provider setup, build instructions and issue tracker
+https://github.com/chromewizard/Grav_Bot

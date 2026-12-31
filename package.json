@@ -1,17 +1,22 @@
 {
   "name": "grav-bot",
-  "productName": "Grav Bot Public Preview",
-  "version": "0.1.0",
-  "description": "Experimental community multi-agent desktop studio for the Antigravity CLI",
+  "productName": "Grav Bot Teams",
+  "version": "0.3.0-preview.1",
+  "description": "Experimental community multi-agent desktop studio with per-bot model routing and local task planning",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "check": "node --check main.js && node --check preload.js && node --input-type=module --check < renderer/app.js",
-    "test": "node --test tests/*.test.cjs"
+    "test:teams": "node tests/concurrency.cjs",
+    "check": "node --check teams.js && node --check renderer/teams.mjs && node --check main.js && node --check preload.js && node --input-type=module --check < renderer/app.js",
+    "test": "node --test tests/*.test.cjs",
+    "test:ui": "electron tests/electron-smoke.cjs",
+    "test:board": "electron tests/board-smoke.cjs",
+    "build:mac": "node scripts/build-mac.cjs",
+    "package:mac": "npm run build:mac && sh scripts/package-mac.sh"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12.0"
   },
   "devDependencies": {
     "electron": "45.1.0"

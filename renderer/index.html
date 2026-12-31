@@ -26,6 +26,7 @@
         </div>
       </div>
 
+      <button id="teamPicker" type="button" aria-haspopup="dialog" title="Open another team in its own window"><b id="teamMark"></b><span id="teamLabel"></span><span>Teams ⌄</span></button>
       <div class="sidebar-search-wrap">
         <div class="search-field">
           <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none">
@@ -137,17 +138,23 @@
             <button type="button" class="reply-quote-close" id="btnCancelReplyQuote" title="Cancel reply">✕</button>
           </div>
           <div class="composer-attachments-bar" id="composerAttachmentsBar" style="display: none;"></div>
-          <textarea id="composerInput" rows="1" placeholder="Message Grav Bot… (or drag &amp; drop folders/files here)"></textarea>
+          <textarea aria-label="Message" id="composerInput" rows="1" placeholder="Message Grav Bot… (or drag &amp; drop folders/files here)"></textarea>
           <div class="composer-toolbar">
             <div class="composer-left-tools">
-              <button class="composer-attach-btn" id="btnAttachFolder" type="button" title="Attach Folder or Files (or drag &amp; drop from Finder)">
+              <button class="composer-attach-btn" id="btnAttachFolder" aria-label="Attach folder or files" type="button" title="Attach Folder or Files (or drag &amp; drop from Finder)">
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
                   <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.88a1.5 1.5 0 0 1 1.06.44l.87.87a.5.5 0 0 0 .35.15H12.5A1.5 1.5 0 0 1 14 5.96v5.54A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
                   <path d="M8 6.75v3.5M6.25 8.5h3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
                 </svg>
                 <span>Folder / Files</span>
               </button>
-              <span class="engine-badge" id="engineBadge">Antigravity</span>
+              <button class="composer-attach-btn plan-btn" type="button" id="btnPlanTask" title="Preview a team and estimated cost without sending" aria-haspopup="dialog">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 5v3m-5 3V8h10v3"/><rect x="6" y="1" width="4" height="4" rx="1"/><rect x="1" y="11" width="4" height="4" rx="1"/><rect x="11" y="11" width="4" height="4" rx="1"/>
+                </svg>
+                PM plan
+              </button>
+              <button class="engine-badge" id="engineBadge" type="button" title="Choose a platform and model">Platform</button>
               <span class="recording-status-pill" id="recordingStatusPill" style="display: none;">
                 <span class="rec-dot"></span>
                 <span id="recordingTimerLabel">Listening… 0:00</span>
@@ -201,17 +208,25 @@
           <label class="form-label">Role / Label</label>
           <input type="text" class="form-input" id="editBotTitle" placeholder="e.g. Architect, Designer, QA" />
 
-          <label class="form-label">Model & Effort (Practical Split)</label>
-          <select class="form-input" id="editBotModel">
-            <option value="gemini-4-argon-low">Gemini 4 Argon (Low) — Fast Routing & QA</option>
-            <option value="gemini-4-argon-medium">Gemini 4 Argon (Medium) — Precision Code & UI Specs</option>
-            <option value="gemini-4-argon-high">Gemini 4 Argon (High) — Deep Architecture</option>
-            <option value="gemini-3.8-flash-low">Gemini 3.8 Flash (Low) — Max Quota Cushion</option>
-            <option value="gemini-3.8-flash-medium">Gemini 3.8 Flash (Medium) — Balanced Quota Cushion</option>
-            <option value="claude-sonnet-5-5-low">Claude Sonnet 5.5 (Low)</option>
-            <option value="claude-sonnet-5-5-medium">Claude Sonnet 5.5 (Medium)</option>
-            <option value="claude-opus-5-5-medium">Claude Opus 5.5 (Medium)</option>
-          </select>
+          <div class="model-fields" id="editBotRoute">
+            <div class="model-platform">
+              <label class="form-label" for="editBotPlatform">Platform</label>
+              <span class="provider-state" id="editBotStatus"></span>
+            </div>
+            <select class="form-input" id="editBotPlatform" aria-describedby="editBotNote"></select>
+            <div class="model-row">
+              <div>
+                <label class="form-label" for="editBotModel">Model</label>
+                <select class="form-input" id="editBotModel"></select>
+              </div>
+              <div>
+                <label class="form-label" for="editBotEffort">Effort</label>
+                <select class="form-input" id="editBotEffort"></select>
+              </div>
+            </div>
+            <p class="provider-note" id="editBotNote" role="status"></p>
+            <p class="provider-note" id="editBotGroupNote" hidden>Group members use their own settings. These choices apply when the group itself responds.</p>
+          </div>
 
           <label class="form-label">Description</label>
           <textarea class="form-textarea" id="editBotDesc" rows="3" placeholder="Short description of what this Bot does"></textarea>
@@ -220,7 +235,7 @@
           <textarea class="form-textarea" id="editBotPrompt" rows="6" placeholder="How this Bot should work…"></textarea>
 
           <button class="primary-btn full-width" id="btnSaveBotProfile" style="margin-top: 10px;">Save Changes</button>
-          <div class="muted-note" id="botSavedNotice"></div>
+          <div class="muted-note" id="botSavedNotice" role="status"></div>
         </div>
 
         <div class="insp-section" id="groupMembersEditorSection" style="display: none;">
@@ -286,11 +301,11 @@
       <!-- Tab 3: Studio & Antigravity Settings -->
       <div class="insp-content" id="tab-settings">
         <div class="insp-section">
-          <h3>Antigravity Engine</h3>
+          <h3>Engine settings</h3>
           <label class="form-label">Antigravity CLI Binary</label>
           <input type="text" class="form-input" id="settingAgyPath" placeholder="Absolute path to agy" />
 
-          <label class="form-label">Reasoning Effort</label>
+          <label class="form-label" for="settingEffort">Default effort for new bots</label>
           <select class="form-input" id="settingEffort">
             <option value="low">Fast (Low latency)</option>
             <option value="medium">Balanced (Medium)</option>
@@ -299,7 +314,7 @@
 
           <label class="checkbox-row">
             <input type="checkbox" id="settingSkipPermissions" />
-            <span>Allow Bots to use local tools automatically</span>
+            <span>Allow Antigravity to use local tools without asking</span>
           </label>
 
           <button class="primary-btn full-width" id="btnSaveSettings" style="margin-top: 10px;">Save Engine Settings</button>
@@ -314,15 +329,46 @@
 
         <div class="insp-section">
           <h3>Character Persistence</h3>
-          <p class="muted-note">Switch between a clean empty studio or the 21 example Grav Bot seats with empty conversations.</p>
+          <p class="muted-note">Reset just this team to its original template or start with only the PM. Either choice clears the team’s conversations.</p>
           <div class="insp-actions-stack">
-            <button class="secondary-btn full-width" id="btnRestoreCharacters">Load 21 Example Seats</button>
+            <button class="secondary-btn full-width" id="btnRestoreCharacters">Restore Team Template</button>
             <button class="secondary-btn full-width" id="btnResetFreshStudio">Start Fresh (Only Grav Bot)</button>
           </div>
         </div>
       </div>
     </aside>
   </div>
+
+  <dialog class="modal-card plan-dialog" id="planDialog" aria-labelledby="planHeading">
+    <div class="modal-header">
+      <h2 id="planHeading">PM plan</h2>
+      <button type="button" class="icon-btn" id="btnClosePlan" aria-label="Close plan">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="plan-intro">Preview a team using your draft text. Planning runs locally and uses no model credits.</p>
+      <label class="form-label" for="planContent">Task</label>
+      <textarea class="form-textarea" rows="3" id="planContent" placeholder="What should the team deliver?"></textarea>
+      <div class="plan-amount">
+        <div>
+          <label class="form-label" for="planBudget">Target budget in USD</label>
+          <input type="text" inputmode="decimal" id="planBudget" class="form-input" placeholder="Optional" autocomplete="off" />
+        </div>
+        <div>
+          <span class="form-label">Estimated total</span>
+          <strong id="planTotal">—</strong>
+        </div>
+      </div>
+      <div role="status">
+        <p id="planSummary"></p>
+        <p id="planReason"></p>
+      </div>
+      <ol id="planAssignments"></ol>
+    </div>
+    <div class="modal-footer">
+      <p class="plan-intro" id="planEffect">Saves defaults for the listed bots until changed. Updates your draft without sending. Costs are estimates only.</p>
+      <button type="button" class="primary-btn" id="btnApplyPlan" disabled>Apply plan</button>
+    </div>
+  </dialog>
 
   <!-- Modal for Creating a New Bot or Group -->
   <div class="modal-backdrop" id="createModal" style="display: none;">
@@ -341,6 +387,26 @@
             <input type="text" class="form-input" id="modalBotTitle" placeholder="e.g. Code Reviewer, Product Strategist" />
           </div>
         </div>
+
+        <div class="model-fields" id="modalBotRoute">
+            <div class="model-platform">
+              <label class="form-label" for="modalBotPlatform">Platform</label>
+              <span class="provider-state" id="modalBotStatus"></span>
+            </div>
+            <select class="form-input" id="modalBotPlatform" aria-describedby="modalBotNote"></select>
+            <div class="model-row">
+              <div>
+                <label class="form-label" for="modalBotModel">Model</label>
+                <select class="form-input" id="modalBotModel"></select>
+              </div>
+              <div>
+                <label class="form-label" for="modalBotEffort">Effort</label>
+                <select class="form-input" id="modalBotEffort"></select>
+              </div>
+            </div>
+            <p class="provider-note" id="modalBotNote" role="status"></p>
+            <p class="provider-note" id="modalBotGroupNote" hidden>Group members use their own settings. These choices apply when the group itself responds.</p>
+          </div>
 
         <div class="picker-label">Shape</div>
         <div class="shape-grid" id="modalShapeGrid"></div>

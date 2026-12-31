@@ -2311,3 +2311,155 @@ html, body {
   color: #FFFFFF;
   transform: translateX(-50%) translateY(-2px);
 }
+
+/* Keep the active bot, platform and search visible even with the drawer open. */
+.sand-main { container-type: inline-size; }
+.sand-header, .header-actions { flex-shrink: 0; }
+.header-bot-title-row h1, .bot-subtitle-chip, .engine-badge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-subtitle-chip { max-width: 45%; }
+.header-bot-desc, .bot-subtitle-chip { color: var(--text-secondary); }
+.composer-toolbar { gap: 8px; }
+.composer-left-tools { min-width: 0; }
+.composer-left-tools .composer-attach-btn { flex-shrink: 0; white-space: nowrap; }
+.engine-badge {
+  border: 0;
+  font-family: inherit;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.engine-badge:hover { background: var(--bg-active); color: var(--text-primary); }
+.composer-attach-btn.plan-btn {
+  background: rgba(0, 205, 189, .085);
+  border-color: rgba(0, 205, 189, .24);
+  color: #8fe9dd;
+}
+.composer-attach-btn.plan-btn:hover { background: rgba(0, 205, 189, .16); }
+@container (max-width: 590px) {
+  .header-search-box input { width: 106px; }
+  .sand-header { padding-inline: 12px; gap: 10px; }
+  .sand-composer-wrap { padding-inline: 12px; }
+  #btnAttachFolder span, .bot-subtitle-chip { display: none; }
+}
+@container (max-width: 410px) {
+  .header-search-box input { width: 82px; }
+  .composer-left-tools { gap: 5px; }
+  .engine-badge { display: none; }
+  .header-bot-identity, .header-actions { gap: 4px; }
+}
+@media (max-width: 1020px) {
+  .sand-sidebar { width: 220px; min-width: 220px; }
+  .sand-info-pane { width: 296px; min-width: 296px; }
+}
+
+/* Platform, model and effort are configured per seat. */
+.model-fields {
+  margin-block: 14px;
+  border-block: 1px solid var(--border-subtle);
+  padding: 2px 0 11px;
+  color-scheme: dark;
+}
+.model-platform { display: flex; align-items: baseline; justify-content: space-between; }
+.model-row { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(96px, 1fr); gap: 8px; }
+.model-fields .form-label, .plan-dialog .form-label { color: var(--text-secondary); }
+.model-fields .form-input { padding-inline: 6px; text-overflow: ellipsis; min-width: 0; }
+.model-fields .form-input:focus, .plan-dialog :is(input, textarea):focus { border-color: #4cb6ac; }
+.provider-state { font-size: 11px; color: #ffc275; }
+.provider-state.available { color: #7fdac2; }
+.provider-state::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 5px 1px 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+.provider-note {
+  margin-top: 7px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.primary-btn:disabled { cursor: default; opacity: .42; }
+
+/* The local PM preview is modal so a keystroke cannot also send the draft. */
+.plan-dialog {
+  display: none;
+  margin: auto;
+  width: 510px;
+  color: var(--text-primary);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.plan-dialog[open] { display: flex; }
+.plan-dialog::backdrop { background: rgba(0, 0, 0, .62); backdrop-filter: blur(4px); }
+.plan-dialog .modal-footer { align-items: center; justify-content: space-between; gap: 16px; }
+.plan-dialog .primary-btn { flex-shrink: 0; }
+.plan-dialog .form-textarea { font: 13px/1.5 var(--font-sans); min-height: 4.75em; max-height: 26vh; }
+.plan-intro, #planSummary, #planReason { color: var(--text-secondary); font-size: 12px; }
+.plan-amount { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.plan-amount > div:last-child { text-align: right; }
+#planTotal { font-variant-numeric: tabular-nums; color: #8fe9dd; font-size: 18px; }
+#planSummary:not(:empty), #planReason:not(:empty) { margin-top: 10px; }
+#planReason { color: #ffc275; }
+#planAssignments { list-style: none; }
+#planAssignments li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 12px;
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 13px;
+}
+#planAssignments li span { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+#planAssignments li p { grid-column: 1 / -1; color: var(--text-secondary); font-size: 12px; }
+#planAssignments li p:first-of-type { color: #8fe9dd; margin-block: 2px; }
+
+/* Team profiles */
+#teamPicker {
+  -webkit-app-region:no-drag; background:transparent; color:inherit; border:0; margin:1px 12px 10px;
+  display:flex; align-items:center; text-align:left; gap:9px; font:inherit; cursor:pointer; padding:5px; border-radius:9px;
+}
+#teamPicker:hover, #teamsDialog button:hover:enabled {background-color:var(--bg-hover)}
+#teamMark {
+  display:grid; place-items:center; width:26px; height:26px; border-radius:8px; flex-shrink:0;
+  background:var(--team); color:#191919; font-weight:800;
+}
+#teamLabel {overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:15px; font-weight:620}
+#teamPicker span:last-child {font-size:12px; color:var(--text-secondary); margin-left:auto; white-space:nowrap}
+#teamsDialog {
+  margin:auto; width:420px; max-width:94vw; max-height:95vh; padding:22px 24px;
+  color:inherit; background:#202020; border:1px solid var(--border-strong); border-radius:18px;
+  box-shadow:0 20px 70px #0008; -webkit-app-region:no-drag;
+}
+#teamsDialog::backdrop {background:#0009}
+#teamsDialog header, #teamsDialog footer {display:flex;align-items:center;justify-content:space-between;gap:10px}
+#teamsDialog h2 {font-size:20px;letter-spacing:-.4px}
+#teamsDialog h3 {font-size:15px}
+#teamsDialog p {color:var(--text-secondary); font-size:13px; margin-top:5px}
+#teamsDialog button {color:inherit; background:none; border:0; font:inherit; padding:8px; border-radius:8px; cursor:pointer}
+#teamsDialog #closeTeams {padding:0 9px; font-size:22px; color:var(--text-secondary)}
+#savedTeams {display:grid;gap:2px;max-height:232px;overflow:auto; margin:14px 0; padding:3px}
+#savedTeams button {display:flex;gap:12px; align-items:center; font-weight:500; min-width:0}
+#savedTeams button:before {content:'';flex-shrink:0; width:9px;height:9px;border-radius:100%;background:var(--badge)}
+#savedTeams span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#savedTeams small {color:var(--text-secondary);margin-left:auto;white-space:nowrap;font-size:12px}
+#savedTeams button:disabled {background:var(--bg-active);cursor:default}
+#savedTeams button:disabled small {color:var(--team)}
+#teamsDialog form {border-top:1px solid var(--border-strong);padding-top:14px}
+#teamsDialog label {display:grid;grid-template-columns:74px 1fr;align-items:center;color:var(--text-secondary);font-size:13px;margin:9px 0}
+#teamsDialog input, #teamsDialog select {background:#151515;color:var(--text-primary);border:1px solid var(--border-strong);padding:9px 10px; border-radius:8px;font:inherit}
+#teamsDialog #teamError {color:#ffad98}
+#teamsDialog #teamError:empty {display:none}
+#teamsDialog footer {margin-top:15px}
+#teamsDialog #createTeam {background:var(--team);color:#191919;font-weight:640;padding:10px 15px;margin-left:auto}
+#teamsDialog #createTeam:hover {filter:brightness(1.12)}
+#teamsDialog #teamBoard {color:var(--team);font-size:13px}

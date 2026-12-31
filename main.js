@@ -5,6 +5,8 @@ const os = require('os');
 const crypto = require('crypto');
 const http = require('http');
 const { execFile } = require('child_process');
+const { LOCAL_MODEL, getCatalog, normalizeSelection, validateSelection, runProvider } = require('./providers');
+const { planTask, estimateCost, pmSkill, selectResponder } = require('./planner');
 const { fileURLToPath } = require('url');
 
 // Prevent CLI probes (like --help / --version) or duplicate launches from spawning a second Dock icon
@@ -12,7 +14,8 @@ if (process.argv.includes('--help') || process.argv.includes('--version') || pro
   process.exit(0);
 }
 
-app.setName('Grav Bot Public Preview');
+const teams = require('./teams');
+const team = teams.currentTeam(app, process.argv, process.env);
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -21,21 +24,42 @@ if (!gotSingleInstanceLock) {
 }
 
 const HOME = os.homedir();
-const USER_DATA_DIR = process.env.GRAV_BOT_DATA_DIR || path.join(app.getPath('appData'), 'Grav Bot Public Preview');
+const TEAM_TEMPLATE = team.prepare();
+const localLab = team.id === 'local-lab';
+if (localLab) {
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('GRAV_BOT_API_') || /^(OPENAI|ANTHROPIC|GOOGLE|GEMINI|OLLAMA)_API_KEY$/.test(key)) delete process.env[key];
+  }
+}
+const USER_DATA_DIR = team.dir;
 const PERSISTENCE_DIR = path.join(USER_DATA_DIR, 'persistence');
 const DROPPED_DIR = path.join(USER_DATA_DIR, 'dropped');
 const DROPPED_MANIFEST_FILE = path.join(PERSISTENCE_DIR, 'dropped_items_v1.json');
 const APP_WORKSPACE_DIR = path.join(USER_DATA_DIR, 'workspace');
-const WORKSPACE_DIR = process.env.GRAV_BOT_WORKSPACE ? path.resolve(process.env.GRAV_BOT_WORKSPACE) : APP_WORKSPACE_DIR;
+const WORKSPACE_DIR = APP_WORKSPACE_DIR;
 const STATE_FILE = path.join(PERSISTENCE_DIR, 'grav_bot_state_v2.json');
 const SETTINGS_FILE = path.join(USER_DATA_DIR, 'settings_v2.json');
-const DAEMON_PORT = 61558;
+let DAEMON_PORT;
+function previewURL(rel) {
+  return 'http://127.0.0.1:' + DAEMON_PORT + '/workspace/' + rel.split('/').map(encodeURIComponent).join('/');
+}
+function refreshPreviewURLs(value) {
+  if (!value || typeof value !== 'object') return;
+  if (typeof value.url === 'string' && /^http:\/\/127\.0\.0\.1:\d+\/workspace\//.test(value.url)) {
+    value.url = typeof value.relPath === 'string' ? previewURL(value.relPath) : '';
+  }
+  for (const part of Object.values(value)) refreshPreviewURLs(part);
+}
+
 const CURRENT_SCHEMA_VERSION = 2;
 
 let mainWindow = null;
+const appliedPlans = new Map();
+const busy = new Set();
 let appState = null;
 let droppedItems = [];
 let appSettings = {
+  localLab,
   agyPath: process.env.GRAV_BOT_AGY_PATH || path.join(HOME, '.local', 'bin', 'agy'),
   effort: 'low',
   skipPermissions: false,
@@ -46,6 +70,8 @@ let appSettings = {
 };
 
 app.on('second-instance', () => {
+  if (!mainWindow && app.isReady() && appState) createMainWindow();
+  if (process.env.GRAV_BOT_SMOKE_TEST === '1') return;
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
@@ -77,8 +103,8 @@ function getFreshDefaultState() {
         id: mainId,
         name: 'Grav Bot',
         title: 'Primary Bot',
-        description: 'Your main point of contact. Coordinates work with your other Bots on Antigravity.',
-        systemPrompt: 'You are Grav Bot, the user\'s primary assistant and point of contact running inside Grav Bot on Antigravity.',
+        description: 'Coordinates your team and checks work against your brief.',
+        systemPrompt: 'You are Grav Bot, the user\'s primary assistant and point of contact running inside Grav Bot.',
         avatarShape: 'blob',
         avatarColor: 'black',
         isPrimary: true,
@@ -100,22 +126,11 @@ function getFreshDefaultState() {
   };
 }
 
-function loadBundledCharactersSeed(preferPublic = false) {
-  const privateSeedPath = path.join(PERSISTENCE_DIR, 'private_characters_seed.json');
-  const bundledSeedPath = path.join(__dirname, 'seed', 'grav_bot_characters.json');
-  const seedPath = (!preferPublic && fs.existsSync(privateSeedPath)) ? privateSeedPath : bundledSeedPath;
-  if (fs.existsSync(seedPath)) {
-    const data = JSON.parse(fs.readFileSync(seedPath, 'utf8'));
-    const seeded = {
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      primaryBotId: data.primaryBotId,
-      roster: data.roster,
-      transcripts: data.transcripts
-    };
-    sanitizeLoadedState(seeded);
-    return seeded;
-  }
-  return getFreshDefaultState();
+function loadBundledCharactersSeed() {
+  const data = JSON.parse(fs.readFileSync(path.join(__dirname, 'seed', 'grav_bot_characters.json'), 'utf8'));
+  const seeded = teams.seedTeam(data, TEAM_TEMPLATE);
+  sanitizeLoadedState(seeded);
+  return seeded;
 }
 
 function saveDroppedManifest() {
@@ -133,6 +148,7 @@ function ensureDirectoriesAndState() {
     try {
       const parsed = JSON.parse(fs.readFileSync(DROPPED_MANIFEST_FILE, 'utf8'));
       if (Array.isArray(parsed)) {
+        refreshPreviewURLs(parsed);
         droppedItems = parsed;
       }
     } catch (e) {}
@@ -142,44 +158,40 @@ function ensureDirectoriesAndState() {
   if (fs.existsSync(SETTINGS_FILE)) {
     try {
       const saved = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-      appSettings = { ...appSettings, ...saved };
+      appSettings = { ...appSettings, ...saved, localLab, skipPermissions: !localLab && saved.skipPermissions===true, autoRoute:false, autoResume:false };
     } catch (e) {}
   } else {
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(appSettings, null, 2), 'utf8');
   }
 
-  const forceBuildReset = process.argv.includes('--reset') || process.env.GRAV_BOT_RESET === '1';
-
-  // Load v2 state or seed with clean 21 characters
-  if (!forceBuildReset && fs.existsSync(STATE_FILE)) {
-    try {
-      const loaded = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-      if (loaded && loaded.schemaVersion === CURRENT_SCHEMA_VERSION && Array.isArray(loaded.roster)) {
-        sanitizeLoadedState(loaded);
-        appState = loaded;
-        saveAppState();
-        return;
-      }
-    } catch (e) {}
+  // Refuse to replace an unreadable profile with a fresh seed.
+  if (fs.existsSync(STATE_FILE)) {
+    const loaded = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    if (loaded?.schemaVersion !== CURRENT_SCHEMA_VERSION || !Array.isArray(loaded.roster) || !loaded.transcripts)
+      throw Error('Unsupported team state. Your saved profile was left unchanged.');
+    refreshPreviewURLs(loaded);
+    sanitizeLoadedState(loaded);
+    appState = loaded;
+  } else {
+    appState = loadBundledCharactersSeed();
   }
-
-  appState = loadBundledCharactersSeed(process.argv.includes('--reset-public'));
   saveAppState();
 }
 
 const CLEAN_BOT_PROFILES = {};
 
-const BOT_PRACTICAL_MODEL_SPLIT = {
-  'Grav Bot': { model: 'gemini-4-argon-low', effort: 'low', fallbackModel: 'gemini-3.8-flash-low' },
-  'Architect': { model: 'gemini-4-argon-low', effort: 'low', fallbackModel: 'gemini-3.8-flash-low' },
-  'Antigravity Code Crusher Relay': { model: 'gemini-4-argon-medium', effort: 'medium', fallbackModel: 'gemini-4-argon-low' },
-  'Cursor Code Crusher Relay': { model: 'gemini-4-argon-medium', effort: 'medium', fallbackModel: 'gemini-4-argon-low' },
-  'Divine Beauty': { model: 'gemini-4-argon-medium', effort: 'medium', fallbackModel: 'gemini-4-argon-low' },
-  'QA Lightning Mode': { model: 'gemini-4-argon-low', effort: 'low', fallbackModel: 'gemini-3.8-flash-low' },
-  'QA Design Elegance': { model: 'gemini-4-argon-low', effort: 'low', fallbackModel: 'gemini-3.8-flash-low' },
-  'Engineering & Design QA Room': { model: 'gemini-4-argon-low', effort: 'low', fallbackModel: 'gemini-3.8-flash-low' },
-  'Design Studio Room': { model: 'gemini-4-argon-medium', effort: 'medium', fallbackModel: 'gemini-4-argon-low' }
-};
+const MEDIUM_SEATS = new Set(['Antigravity Code Crusher Relay', 'Divine Beauty', 'Design Studio Room']);
+
+function seatSettings(bot) {
+  if (localLab) return {platform:'compatible',model:LOCAL_MODEL,effort:'default'};
+  // Migrate the old preview's retired presets. Preserve unknown custom choices so
+  // a missing provider never results in a silent call to another service.
+  if (!bot.model || (!bot.platform && /^(gemini-4-argon|gemini-3\.8-flash)-(low|medium|high)$/.test(bot.model))) {
+    return { platform: bot.platform || 'agy', model: 'gemini-4-hydrogen',
+      effort: bot.effort || (MEDIUM_SEATS.has(bot.name) ? 'medium' : 'low') };
+  }
+  return normalizeSelection(bot);
+}
 
 const ASSET_PREFIX_TO_REL = {};
 
@@ -217,14 +229,8 @@ function sanitizeLoadedState(state) {
         r.systemPrompt = cleanProfile.systemPrompt;
       }
     }
-    const split = BOT_PRACTICAL_MODEL_SPLIT[r.name] || {
-      model: 'gemini-4-argon-low',
-      effort: 'low',
-      fallbackModel: 'gemini-3.8-flash-low'
-    };
-    if (!r.model) r.model = split.model;
-    if (!r.effort) r.effort = split.effort;
-    r.fallbackModel = r.fallbackModel || split.fallbackModel;
+    Object.assign(r, seatSettings(r));
+    delete r.fallbackModel;
   }
   for (const [agentId, entries] of Object.entries(state.transcripts)) {
     if (!Array.isArray(entries)) continue;
@@ -284,9 +290,7 @@ function recalculateAndWriteTokenCostLedger(state) {
   let totalOutputTokens = 0;
   let totalCostUsd = 0;
 
-  const isProEffort = appSettings.effort === 'medium' || appSettings.effort === 'high';
-  const inputRatePerM = isProEffort ? 1.25 : 0.30;
-  const outputRatePerM = isProEffort ? 5.0 : 1.50;
+  const catalog = getCatalog(appSettings);
 
   for (const bot of state.roster) {
     const entries = state.transcripts[bot.id] || [];
@@ -300,7 +304,8 @@ function recalculateAndWriteTokenCostLedger(state) {
     for (const e of entries) {
       const txt = e.content || (e.message && e.message.content) || '';
       const tok = Math.ceil((txt.length || 40) / 4);
-      const isUser = e.role === 'user' && !e.fromAgent;
+      if (e.failed || e.message?.type === 'widget' || e.toAgent) continue;
+      const isUser = e.role === 'user';
       if (isUser) {
         rollingContextTokens += tok;
       } else if (txt) {
@@ -312,7 +317,9 @@ function recalculateAndWriteTokenCostLedger(state) {
         } else {
           const turnIn = Math.min(rollingContextTokens + 250, 14000);
           const turnOut = tok;
-          const turnCost = (turnIn / 1_000_000) * inputRatePerM + (turnOut / 1_000_000) * outputRatePerM;
+          const turnCost = estimateCost({ ...normalizeSelection({
+            platform: e.platformUsed || 'agy', model: e.modelUsed, effort: e.effortUsed
+          }), inputTokens: turnIn, outputTokens: turnOut, catalog });
           e.usage = {
             inputTokens: turnIn,
             outputTokens: turnOut,
@@ -362,13 +369,13 @@ function recalculateAndWriteTokenCostLedger(state) {
       .join('\n');
 
     const md = `# Grav Bot — Multi-Agent Token & Cost Estimates
-**Estimates only; excludes provider tool use and subscription limits. Not a spending cap.**\n**Updated:** ${new Date().toLocaleString()}
+**Illustrative estimates exclude provider tools, reasoning and subscription limits. Actual charges may vary.**\n**Updated:** ${new Date().toLocaleString()}
 **Total Bot Turns:** ${totalTurns.toLocaleString()} · **Total Input Tokens:** ${totalInputTokens.toLocaleString()} · **Total Output Tokens:** ${totalOutputTokens.toLocaleString()} · **Grand Total Tokens:** ${(totalInputTokens + totalOutputTokens).toLocaleString()} · **Estimated Total Cost:** **$${totalCostUsd.toFixed(4)}**
 
 | Bot / Room | Role | Turns | Input Tokens | Output Tokens | Total Tokens | Est. Cost (USD) |
 |---|---|---:|---:|---:|---:|---:|
 ${rowsMd}
-| **STUDIO TOTAL (21 Seats)** | — | **${totalTurns}** | **${totalInputTokens.toLocaleString()}** | **${totalOutputTokens.toLocaleString()}** | **${(totalInputTokens + totalOutputTokens).toLocaleString()}** | **$${totalCostUsd.toFixed(4)}** |
+| **STUDIO TOTAL (${state.roster.length} Seats)** | — | **${totalTurns}** | **${totalInputTokens.toLocaleString()}** | **${totalOutputTokens.toLocaleString()}** | **${(totalInputTokens + totalOutputTokens).toLocaleString()}** | **$${totalCostUsd.toFixed(4)}** |
 `;
     fs.writeFileSync(path.join(WORKSPACE_DIR, 'TOKEN_COST_LOG.md'), md, 'utf8');
   } catch (e) {}
@@ -487,7 +494,7 @@ function scanDirectoryForDropMeta(rootDir, webRelPrefix) {
         totalSize += fStat.size;
         const ext = path.extname(entry.name).toLowerCase();
         const relPath = `${webRelPrefix}/${subPath}`;
-        const url = `http://127.0.0.1:${DAEMON_PORT}/workspace/${encodeURI(relPath)}`;
+        const url = previewURL(relPath);
         const isImage = IMAGE_EXTS.has(ext);
         const isHtml = ext === '.html';
         const fileItem = {
@@ -615,7 +622,7 @@ function inspectTargetForDrop(rawTarget, statusTag = '') {
     const ext = path.extname(baseName).toLowerCase();
     const isImage = IMAGE_EXTS.has(ext);
     const isHtml = ext === '.html';
-    const url = `http://127.0.0.1:${DAEMON_PORT}/workspace/${encodeURI(webRel)}`;
+    const url = previewURL(webRel);
     const textSnippets = [];
     if (TEXT_SNIPPET_EXTS.has(ext) && stat.size <= 150 * 1024) {
       try {
@@ -671,7 +678,7 @@ function getWorkspaceFileList(dir = WORKSPACE_DIR, prefix = '', includeDropped =
   if (fs.existsSync(dir)) {
     const skipDirs = new Set(['__pycache__', 'node_modules', 'venv', '.venv', 'data']);
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name.startsWith('.') || skipDirs.has(entry.name)) continue;
+      if (entry.isSymbolicLink() || entry.name.startsWith('.') || skipDirs.has(entry.name)) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
@@ -682,7 +689,7 @@ function getWorkspaceFileList(dir = WORKSPACE_DIR, prefix = '', includeDropped =
         results.push({
           path: rel,
           ext,
-          url: `http://127.0.0.1:${DAEMON_PORT}/workspace/${encodeURI(rel)}`,
+          url: previewURL(rel),
           fileUrl: encodeURI(`file://${full}`),
           size: stat.size,
           mtimeMs: stat.mtimeMs
@@ -729,7 +736,7 @@ function buildAgentPrompt(agent, userText, recentEntries, responderAgent = null,
     const role = e.role || (e.kind === 'send-message' ? 'assistant' : 'user');
     const sender = e.fromAgent ? e.fromAgent.name : (e.senderName || (role === 'user' ? 'User' : speaker.name));
     const text = e.content || (e.message && e.message.content) || '';
-    if (!text || text.startsWith('Could not complete request via Antigravity CLI:') || text.startsWith('⚠️ ')) {
+    if (e.failed || !text || text.startsWith('Could not complete request via Antigravity CLI:') || text.startsWith('⚠️ ')) {
       return '';
     }
     const attNote = Array.isArray(e.attachments) && e.attachments.length > 0
@@ -741,12 +748,23 @@ function buildAgentPrompt(agent, userText, recentEntries, responderAgent = null,
   const instructions = speaker.systemPrompt || speaker.description || `You are ${speaker.name}, a helpful AI Bot in Grav Bot.`;
   const attachmentSection = formatAttachmentsBlockForPrompt(currentAttachments);
 
+  const isPM = speaker.id === appState.primaryBotId || /\b(pm|project manager)\b/i.test(speaker.title || '');
+  const pending = appliedPlans.get(agent.id);
+  appliedPlans.delete(agent.id);
+  const matches = pending && pending.content === userText.trim() &&
+    pending.plan.assignments.every(a => appState.roster.some(b => b.id === a.agentId &&
+      b.platform === a.platform && b.model === a.model && b.effort === a.effort));
+  const proposed = matches ? pending.plan : isPM ? propose({agentId: agent.id, content: userText}) : null;
+  const allocation = proposed?.ok ? proposed.assignments.map(a =>
+    `${a.role}: ${a.name} (${a.platform}, ${a.model}, ${a.effort}), est. $${a.estimatedCost.toFixed(6)}. ${a.reason}`
+  ).join('\n') : proposed?.reason;
+  const guidance = isPM ? `\n=== PM SKILL ===\n${pmSkill}\n${matches ? "User-selected allocation. Stay within this plan." : "Suggested allocation only."} No tasks have been dispatched.\n${allocation}\n` : '';
   return `${instructions}
-
+${guidance}
 === BOT CONTEXT ===
 - Bot Name: ${speaker.name}
 - Role: ${speaker.title || 'Bot'}
-- Platform: Grav Bot (powered by Antigravity)
+- Platform: Grav Bot using ${speaker.platform}, ${speaker.model} at ${speaker.effort} effort
 - Project Workspace: ${WORKSPACE_DIR}
 - Dropped / Attached Examples Directory: ${DROPPED_DIR}
 - Workspace: keep project writes inside the configured workspace or folders explicitly attached by the user.
@@ -754,88 +772,35 @@ function buildAgentPrompt(agent, userText, recentEntries, responderAgent = null,
 ${recentFormatted ? `=== RECENT CONVERSATION ===\n${recentFormatted}\n\n` : ''}${attachmentSection}=== MESSAGE FROM USER ===
 ${userText}
 
-=== REPLY GUIDELINES (GEMINI PROCEDURAL STYLE) ===
-Reply directly and naturally as ${speaker.name} in English only.
-- Format your reply in clean **Gemini procedural style**:
-  1. Use clear numbered section headers (e.g., \`### 1. Summary Heading\`) and well-spaced bullet points (\`- **Key Point:** Explanation\`).
-  2. Write in crisp, human-friendly executive prose rather than dense coding/terminal dumps. Do NOT dump raw git SHA hashes or long \`absolute/local/paths\` file paths in plain text unless the user explicitly asks for commit hashes or code diffs.
-  3. Reference files as clean markdown links using only the filename as the label (e.g., \`[BEAUTY_REVIEW_LOG.md](file://${WORKSPACE_DIR}/BEAUTY_REVIEW_LOG.md)\` without wrapping the label in backticks).
-  4. When discussing visual assets, wireframes, or screenshots (such as \`b1-1-landing-1280.png\`, \`b2-revised-cost-card-beauty-gate.png\`, \`fleek-r4-17-animations-contact-sheet.webp\`, or \`b1.html\`), embed or mention the asset filename so it renders inline in chat.
+=== REPLY GUIDELINES ===
+Reply directly as ${speaker.name}. Distinguish proposed actions from completed ones.
+Only mention files and checks you can substantiate. Avoid exposing local paths.
 - If you want to present clickable option buttons (a decision widget), include a block at the end:
   \`\`\`widget {"prompt": "Question?", "options": [{"label": "Option A", "value": "opt_a", "style": "primary"}]}\`\`\`
 - If you want to hand off a message to another Bot, include:
   \`\`\`route {"toAgentName": "Bot Name", "content": "Message"}\`\`\``;
 }
 
-function runAntigravityCli(promptText, responderBot = null) {
-  return new Promise((resolve) => {
-    const agyBin = appSettings.agyPath || path.join(HOME, '.local', 'bin', 'agy');
-    const env = {
-      ...process.env,
-      PATH: `${path.join(HOME, '.local', 'bin')}:${process.env.PATH || ''}`
-    };
+function propose({ agentId, content, budget } = {}) {
+  return planTask({ agentId, content, budget, bots: appState.roster, catalog: getCatalog(appSettings) });
+}
 
-    if (!fs.existsSync(agyBin)) {
-      return resolve({
-        ok: false,
-        text: `Antigravity CLI not found at ${agyBin}. Check Settings in the right panel.`
-      });
-    }
-
-    const safePrompt = String(promptText || '').replace(/\0/g, '\\x00');
-    const split = (responderBot && BOT_PRACTICAL_MODEL_SPLIT[responderBot.name]) || {};
-    const primaryModel = (responderBot && responderBot.model) || split.model || 'gemini-4-argon-low';
-    const fallbackModel = (responderBot && responderBot.fallbackModel) || split.fallbackModel || 'gemini-3.8-flash-low';
-    const botEffort = (responderBot && responderBot.effort) || split.effort || appSettings.effort || 'low';
-
-    const executeWithModel = (modelId, effortLevel, allowRetry) => {
-      const args = [
-        '-p',
-        safePrompt,
-        '--disable-slash-commands',
-        `--model=${modelId}`,
-        `--effort=${effortLevel}`
-      ];
-      if (appSettings.skipPermissions === true) {
-        args.push('--dangerously-skip-permissions');
-      } else {
-        args.push('--sandbox', '--mode=plan');
-      }
-
-      const child = execFile(agyBin, args, {
-        env,
-        cwd: WORKSPACE_DIR,
-        timeout: 240000,
-        maxBuffer: 10 * 1024 * 1024
-      }, (err, stdout, stderr) => {
-        if (!err && stdout && stdout.trim()) {
-          return resolve({ ok: true, text: stdout.trim(), usedModel: modelId });
-        }
-        if (stdout && stdout.trim()) {
-          return resolve({ ok: true, text: stdout.trim(), usedModel: modelId });
-        }
-        if (allowRetry && fallbackModel && fallbackModel !== modelId) {
-          return executeWithModel(fallbackModel, 'low', false);
-        }
-        let cleanErr = (stderr || '').trim();
-        if (!cleanErr) {
-          if (err && (err.killed || err.signal === 'SIGTERM')) {
-            cleanErr = 'Task timed out before finishing. Ask the Bot to continue or break the task into smaller steps.';
-          } else {
-            cleanErr = `Process exited (${(err && err.code) || 'interrupted'}). Please try again.`;
-          }
-        }
-        resolve({
-          ok: false,
-          text: `⚠️ ${cleanErr}`,
-          usedModel: modelId
-        });
-      });
-      child.stdin?.end();
-    };
-
-    executeWithModel(primaryModel, botEffort, false);
-  });
+function applyPlan(request) {
+  // Treat the renderer's preview as display data. Revalidate against live members,
+  // prices and configuration before changing any saved default.
+  const plan = propose(request);
+  if (!plan.ok || !plan.withinBudget) return plan;
+  const changes = plan.assignments.map(({ agentId, platform, model, effort }) => ({
+    bot: appState.roster.find(b => b.id === agentId), selection: { platform, model, effort }
+  }));
+  if (changes.some(c => !c.bot || !validateSelection(c.selection, appSettings))) {
+    return { ok: false, reason: 'Model choices changed. Preview the plan again.' };
+  }
+  for (const { bot, selection } of changes) Object.assign(bot, selection, { updatedAt: Date.now() });
+  appliedPlans.set(request.agentId, { content: request.content.trim(), plan });
+  saveAppState();
+  emitRendererEvent('roster-updated', appState.roster);
+  return { ok: true };
 }
 
 function parseRichBlocks(rawText) {
@@ -856,7 +821,7 @@ function parseRichBlocks(rawText) {
   cleanText = cleanText.replace(/```route\s*([\s\S]*?)```/g, (_m, jsonStr) => {
     try {
       const parsed = JSON.parse(jsonStr.trim());
-      if (parsed && parsed.toAgentName && parsed.toAgentName !== 'Bot Name') {
+      if (typeof parsed?.toAgentName === 'string' && parsed.toAgentName !== 'Bot Name' && typeof parsed.content === 'string' && parsed.content.trim()) {
         routes.push(parsed);
       }
     } catch (e) {}
@@ -888,7 +853,18 @@ function appendTranscriptEntry(agentId, entry) {
   emitRendererEvent('transcript-updated', { agentId, entry });
 }
 
-async function handleSendMessage({ agentId, content, attachments = [], replyTo = null, replyQuote = null, isRoutedTurn = false, isResumedTurn = false, routeDepth = 0 }) {
+async function handleSendMessage(payload) {
+  const id = payload.agentId;
+  if (busy.has(id)) return { ok: false, error: 'Wait for the current reply before sending again.' };
+  busy.add(id);
+  try {
+    return await sendTurn(payload);
+  } finally {
+    busy.delete(id);
+  }
+}
+
+async function sendTurn({ agentId, content, attachments = [], replyTo = null, replyQuote = null, isRoutedTurn = false, isResumedTurn = false, routeDepth = 0 }) {
   const agent = appState.roster.find((r) => r.id === agentId);
   if (!agent) throw new Error('Bot not found');
 
@@ -920,17 +896,18 @@ async function handleSendMessage({ agentId, content, attachments = [], replyTo =
   // Determine responder if Group Room
   let responder = agent;
   if (agent.isGroup && Array.isArray(agent.memberIds) && agent.memberIds.length > 0) {
-    const mentioned = agent.memberIds
-      .map((mid) => appState.roster.find((r) => r.id === mid))
-      .find((m) => m && effectiveContent.toLowerCase().includes(m.name.toLowerCase().split(' ')[0]));
-    responder = mentioned || appState.roster.find((r) => r.id === agent.memberIds[0]) || agent;
+    const team = agent.memberIds.map(id => appState.roster.find(r => r.id === id && !r.isGroup));
+    responder = selectResponder(team, effectiveContent) || agent;
   }
 
   emitRendererEvent('bot-status', { agentId, responderId: responder.id, state: 'thinking' });
 
   const history = appState.transcripts[agentId] || [];
-  const prompt = buildAgentPrompt(agent, effectiveContent, history, responder, safeAttachments);
-  const llmResult = await runAntigravityCli(prompt, responder);
+  // Snapshot the route so edits while a request runs cannot change its attribution.
+  const selection = seatSettings(responder);
+  const prior = isRoutedTurn && !effectiveContent.endsWith(history.at(-1)?.content) ? history : history.slice(0, -1);
+  const prompt = buildAgentPrompt(agent, effectiveContent, prior, responder, safeAttachments);
+  const llmResult = await runProvider({ ...selection, prompt, settings: appSettings, cwd: WORKSPACE_DIR, execFile });
 
   emitRendererEvent('bot-status', { agentId, responderId: responder.id, state: 'idle' });
 
@@ -938,16 +915,10 @@ async function handleSendMessage({ agentId, content, attachments = [], replyTo =
     ? parseRichBlocks(llmResult.text)
     : { cleanText: llmResult.text, widgets: [], routes: [] };
 
-  const usedModel = llmResult.usedModel || responder.model || 'gemini-4-argon-low';
-  const isMediumOrHigh = usedModel.includes('medium') || usedModel.includes('high') || usedModel.includes('opus');
+  const usedModel = llmResult.usedModel || selection.model;
   const inputTokens = Math.ceil(prompt.length / 4);
   const outputTokens = Math.ceil((llmResult.text || '').length / 4);
-  const costUsd = Number(
-    (
-      (inputTokens / 1_000_000) * (isMediumOrHigh ? 1.25 : 0.30) +
-      (outputTokens / 1_000_000) * (isMediumOrHigh ? 5.0 : 1.50)
-    ).toFixed(6)
-  );
+  const costUsd = estimateCost({ ...selection, inputTokens, outputTokens, catalog: getCatalog(appSettings) });
 
   const replyEntry = {
     kind: 'send-message',
@@ -955,11 +926,14 @@ async function handleSendMessage({ agentId, content, attachments = [], replyTo =
     senderAgentId: responder.id,
     senderName: responder.name,
     modelUsed: usedModel,
+    platformUsed: selection.platform,
+    effortUsed: selection.effort,
+    failed: !llmResult.ok,
     message: {
       type: 'text',
-      content: cleanText
+      content: llmResult.ok ? cleanText : `⚠️ ${cleanText}`
     },
-    usage: {
+    usage: llmResult.ok && {
       inputTokens,
       outputTokens,
       totalTokens: inputTokens + outputTokens,
@@ -990,10 +964,10 @@ async function handleSendMessage({ agentId, content, attachments = [], replyTo =
         r.name.toLowerCase() === targetNameLower ||
         (targetNameLower === 'cursor code crusher relay' && r.name === 'Antigravity Code Crusher Relay')
     );
-    if (targetSeat) {
+    if (targetSeat && targetSeat.id !== agentId) {
       appendTranscriptEntry(agentId, {
         kind: 'message',
-        id: `msg-${Date.now()}-out`,
+        id: crypto.randomUUID(),
         role: 'assistant',
         content: rt.content,
         toAgent: { id: targetSeat.id, name: targetSeat.name },
@@ -1001,22 +975,12 @@ async function handleSendMessage({ agentId, content, attachments = [], replyTo =
       });
       appendTranscriptEntry(targetSeat.id, {
         kind: 'message',
-        id: `msg-${Date.now()}-in`,
+        id: crypto.randomUUID(),
         role: 'user',
         content: rt.content,
         fromAgent: { id: responder.id, name: responder.name },
         timestampMs: Date.now()
       });
-      if (appSettings.autoRoute === true && routeDepth < 2 && targetSeat.id !== agentId) {
-        setTimeout(() => {
-          handleSendMessage({
-            agentId: targetSeat.id,
-            content: `[Routed from ${responder.name}]: ${rt.content}`,
-            isRoutedTurn: true,
-            routeDepth: routeDepth + 1
-          }).catch(() => {});
-        }, 400);
-      }
     }
   }
 
@@ -1075,8 +1039,13 @@ function startLocalDaemon() {
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not found' }));
   });
-  server.on('error', () => {});
-  server.listen(DAEMON_PORT, '127.0.0.1');
+  return new Promise((resolve,reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      DAEMON_PORT = server.address().port;
+      resolve();
+    });
+  });
 }
 
 function createMainWindow() {
@@ -1108,7 +1077,7 @@ function createMainWindow() {
     height,
     minWidth: 900,
     minHeight: 600,
-    title: 'Grav Bot',
+    title: 'Grav Bot · ' + team.name,
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 16 },
     backgroundColor: '#141414',
@@ -1158,7 +1127,7 @@ function createMainWindow() {
   });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   const iconPath = ['gravbot-icon.png', 'gravbot-icon.svg']
     .map((name) => path.join(__dirname, 'renderer', name))
     .find((candidate) => fs.existsSync(candidate));
@@ -1169,50 +1138,25 @@ app.whenReady().then(() => {
     } catch (e) {}
   }
 
+  await startLocalDaemon();
   ensureDirectoriesAndState();
-  startLocalDaemon();
-  createMainWindow();
-
-  // Auto-resume any user turns that were interrupted if Grav Bot was reset/restarted during a build
-  if (mainWindow && mainWindow.webContents) {
-    mainWindow.webContents.once('did-finish-load', () => {
-      setTimeout(() => {
-        if (appSettings.autoResume !== true || !appState || !Array.isArray(appState.roster) || !appState.transcripts) return;
-        const now = Date.now();
-        const MAX_RESUME_AGE_MS = 30 * 60 * 1000;
-        let delayMs = 400;
-        for (const seat of appState.roster) {
-          const entries = appState.transcripts[seat.id] || [];
-          if (entries.length === 0) continue;
-          const lastEntry = entries[entries.length - 1];
-          const isUnansweredUserTurn =
-            lastEntry &&
-            lastEntry.role === 'user' &&
-            !lastEntry.fromAgent &&
-            typeof lastEntry.content === 'string' &&
-            lastEntry.content.trim().length > 0 &&
-            lastEntry.timestampMs &&
-            now - lastEntry.timestampMs <= MAX_RESUME_AGE_MS;
-          if (isUnansweredUserTurn) {
-            setTimeout(() => {
-              handleSendMessage({
-                agentId: seat.id,
-                content: lastEntry.content,
-                attachments: lastEntry.attachments || [],
-                isResumedTurn: true
-              }).catch(() => {});
-            }, delayMs);
-            delayMs += 1500;
-          }
-        }
-      }, 1200);
-    });
-  }
+  ipcMain.handle('gb:list-teams', () => team.list());
+  ipcMain.handle('gb:open-team', (_event, request) => teams.launch(app,team,request));
+  ipcMain.handle('gb:open-board', async () => {
+    const location = path.join(__dirname, 'Team Board.html');
+    if (!fs.lstatSync(location, {throwIfNoEntry:false})?.isFile()) return 'The board is missing. Open the standalone Team Board.html from this release.';
+    return shell.openPath(location);
+  });
+  ipcMain.handle('gb:get-provider-catalog', async () => getCatalog(appSettings));
+  ipcMain.handle('gb:plan-task', async (_e, request) => propose(request));
+  ipcMain.handle('gb:apply-plan', async (_e, request) => applyPlan(request));
 
   ipcMain.handle('gb:get-initial-state', async () => {
     return {
       appState,
       appSettings,
+      team: {name:team.name,id:team.id,templates:teams.templates,packaged:app.isPackaged},
+      previewBase: 'http://127.0.0.1:' + DAEMON_PORT + '/workspace/',
       workspaceDir: WORKSPACE_DIR,
       droppedDir: DROPPED_DIR,
       droppedItems,
@@ -1260,7 +1204,10 @@ app.whenReady().then(() => {
   ipcMain.handle('gb:create-bot', async (_e, payload) => {
     const id = crypto.randomUUID();
     const isGroup = Boolean(payload.isGroup);
+    const selection = seatSettings(payload);
+    if (!validateSelection(selection, appSettings)) return { ok: false, error: 'Invalid model or effort for this platform.' };
     const newBot = {
+      ...selection,
       id,
       name: (payload.name || (isGroup ? 'New Group' : 'New Bot')).trim(),
       title: (payload.title || (isGroup ? 'Group' : 'Bot')).trim(),
@@ -1290,7 +1237,20 @@ app.whenReady().then(() => {
   ipcMain.handle('gb:update-bot', async (_e, { id, patch }) => {
     const bot = appState.roster.find((r) => r.id === id);
     if (!bot) return { ok: false, error: 'Bot not found' };
-    Object.assign(bot, patch, { updatedAt: Date.now() });
+    const fields = ['name','title','description','systemPrompt','avatarShape','avatarColor','isPinned','memberIds','platform','model','effort'];
+    if (!patch || Object.entries(patch).some(([key, value]) => !fields.includes(key) ||
+        (key === 'isPinned' ? typeof value !== 'boolean' : key === 'memberIds'
+          ? !Array.isArray(value) || value.some(mid => typeof mid !== 'string')
+          : typeof value !== 'string'))) {
+      return { ok: false, error: 'Invalid bot settings.' };
+    }
+    const updated = { ...bot, ...patch };
+    const changed = ['platform', 'model', 'effort'].some(key => updated[key] !== bot[key]);
+    if (changed && !validateSelection(updated, appSettings)) {
+      return { ok: false, error: 'Choose a supported platform, model and effort.' };
+    }
+    appliedPlans.clear();
+    Object.assign(bot, patch, normalizeSelection(updated), { updatedAt: Date.now() });
     saveAppState();
     emitRendererEvent('roster-updated', appState.roster);
     return { ok: true, bot };
@@ -1300,6 +1260,7 @@ app.whenReady().then(() => {
     if (id === appState.primaryBotId) {
       return { ok: false, error: 'Cannot delete the Primary Bot.' };
     }
+    appliedPlans.clear();
     appState.roster = appState.roster.filter((r) => r.id !== id);
     delete appState.transcripts[id];
     saveAppState();
@@ -1319,6 +1280,7 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('gb:set-primary-bot', async (_e, id) => {
+    appliedPlans.clear();
     appState.primaryBotId = id;
     for (const r of appState.roster) {
       r.isPrimary = r.id === id;
@@ -1330,8 +1292,10 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('gb:reset-studio-mode', async (_e, mode) => {
+    appliedPlans.clear();
     if (mode === 'fresh') {
       appState = getFreshDefaultState();
+      sanitizeLoadedState(appState);
     } else {
       appState = loadBundledCharactersSeed();
     }
@@ -1361,7 +1325,7 @@ app.whenReady().then(() => {
     const ext = path.extname(full).toLowerCase();
     const isImage = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext);
     const isHtml = ext === '.html';
-    const url = `http://127.0.0.1:${DAEMON_PORT}/workspace/${encodeURI(webRel)}`;
+    const url = previewURL(webRel);
     const fileUrl = encodeURI(`file://${full}`);
     let content = '';
     if (!isImage || ext === '.svg') {
@@ -1376,7 +1340,7 @@ app.whenReady().then(() => {
     const { full, webRel } = resolveVirtualOrWorkspaceFile(relPath || '');
     if (!full || !fs.existsSync(full)) return { ok: false };
     if (mode === 'browser') {
-      await shell.openExternal(`http://127.0.0.1:${DAEMON_PORT}/workspace/${encodeURI(webRel)}`);
+      await shell.openExternal(previewURL(webRel));
     } else {
       shell.showItemInFolder(full);
     }
@@ -1478,6 +1442,9 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('gb:update-settings', async (_e, patch) => {
+    if (localLab && (patch.skipPermissions || patch.agyPath)) return {ok:false,error:'The Local Lab only uses Ollama.'};
+    const allowed = ['agyPath','effort','skipPermissions','uiState','soundEffects'];
+    if (Object.keys(patch).some(key => !allowed.includes(key))) return { ok: false, error: 'Unknown setting.' };
     appSettings = { ...appSettings, ...patch };
     saveAppSettings();
     return { ok: true, appSettings };
@@ -1505,12 +1472,17 @@ app.whenReady().then(() => {
     }
     return { ok: true };
   });
+  createMainWindow();
+}).catch(error=>{
+  console.error(error);
+  if (process.env.GRAV_BOT_SMOKE_TEST !== '1') dialog.showErrorBox('Cannot open team', error.message);
+  app.exit(1);
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  app.quit();  // Close the team process and its preview server when its last window closes.
 });
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+  if (appState && BrowserWindow.getAllWindows().length === 0) createMainWindow();
 });

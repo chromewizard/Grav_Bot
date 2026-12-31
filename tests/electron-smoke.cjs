@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'gravbot-ui-'));
-process.env.GRAV_BOT_DATA_DIR = path.join(data, 'studio');
+process.env.GRAV_BOT_TEAMS_DIR = path.join(data, 'studio');
 process.env.GRAV_BOT_SMOKE_TEST = '1';
 app.setPath('userData', path.join(data, 'electron'));
 app.setPath('logs', path.join(data, 'logs'));
