@@ -67,21 +67,101 @@ function codexModels() {
   ];
 }
 
-function executable(file) {
-  if (!file || !path.isAbsolute(file)) return false;
+function isWindowsPlatform(platform = process.platform) {
+  return platform === 'win32';
+}
+
+function pathOps(platform = process.platform) {
+  return isWindowsPlatform(platform) ? path.win32 : path.posix;
+}
+
+function isSafeAbsolutePath(file, platform = process.platform) {
+  if (typeof file !== 'string' || !file || file.includes('\0')) return false;
+  if (isWindowsPlatform(platform)) {
+    // Require a drive-letter root (e.g. C:\...) to block relative paths,
+    // drive-relative paths (\foo, C:foo), and UNC/device paths (\\server\share, \\?\...).
+    return /^[A-Za-z]:[\\/]/.test(file);
+  }
+  return path.posix.isAbsolute(file);
+}
+
+function stripPathQuotes(entry, platform = process.platform) {
+  const trimmed = String(entry || '').trim();
+  if (isWindowsPlatform(platform) && trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function isAllowedWindowsExecutable(file) {
+  // Only allow direct native .exe binaries on Windows so cmd.exe / shell wrappers
+  // (.cmd, .bat, .ps1, .vbs) and extensionless POSIX shims are never executed.
+  return /\.exe$/i.test(file);
+}
+
+function getEnvValue(env, name, platform = process.platform) {
+  if (!env || typeof env !== 'object') return undefined;
+  if (Object.hasOwn(env, name)) return env[name];
+  if (!isWindowsPlatform(platform)) return env[name];
+  const lower = name.toLowerCase();
+  const key = Object.keys(env).find(k => k.toLowerCase() === lower);
+  return key ? env[key] : undefined;
+}
+
+function executable(file, options = {}) {
+  const platform = options.platform || process.platform;
+  const fsMod = options.fs || fs;
+  if (!isSafeAbsolutePath(file, platform)) return false;
+  if (isWindowsPlatform(platform) && !isAllowedWindowsExecutable(file)) return false;
   try {
-    fs.accessSync(file, fs.constants.X_OK);
-    return fs.statSync(file).isFile();
+    fsMod.accessSync(file, fsMod.constants.X_OK);
+    return fsMod.statSync(file).isFile();
   } catch { return false; }
 }
 
-function binary(platform, settings) {
-  const override = platform === 'agy' ? settings.agyPath || process.env.GRAV_BOT_AGY_PATH
-    : platform === 'claude' ? process.env.GRAV_BOT_CLAUDE_PATH : process.env.GRAV_BOT_CODEX_PATH;
+function binary(providerId, settings = {}, options = {}) {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const p = pathOps(platform);
+  const win = isWindowsPlatform(platform);
+  const binDir = options.binDir || (options.homedir ? p.join(options.homedir, '.local', 'bin') : (platform === process.platform ? BIN_DIR : p.join(os.homedir(), '.local', 'bin')));
+  const override = providerId === 'agy' ? (settings.agyPath || getEnvValue(env, 'GRAV_BOT_AGY_PATH', platform))
+    : providerId === 'claude' ? getEnvValue(env, 'GRAV_BOT_CLAUDE_PATH', platform)
+    : getEnvValue(env, 'GRAV_BOT_CODEX_PATH', platform);
   if (override) return override;
-  // Ignore relative PATH entries so the active project cannot shadow a CLI.
-  return [BIN_DIR, ...(process.env.PATH || '').split(path.delimiter), '/opt/homebrew/bin', '/usr/local/bin']
-    .filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, platform)).find(executable);
+  // Ignore relative PATH entries (and UNC/drive-relative paths on Windows) so
+  // the active project or a remote share cannot shadow a CLI.
+  const rawPath = getEnvValue(env, 'PATH', platform) || '';
+  const pathDirs = rawPath.split(p.delimiter).map(dir => stripPathQuotes(dir, platform));
+  const searchDirs = win
+    ? [binDir, ...pathDirs]
+    : [binDir, ...pathDirs, '/opt/homebrew/bin', '/usr/local/bin'];
+  const fileName = win ? providerId + '.exe' : providerId;
+  return searchDirs
+    .filter(dir => isSafeAbsolutePath(dir, platform))
+    .map(dir => p.join(dir, fileName))
+    .find(candidate => executable(candidate, options));
+}
+
+function buildProviderEnv(baseEnv = process.env, options = {}) {
+  const platform = options.platform || process.platform;
+  const p = pathOps(platform);
+  const win = isWindowsPlatform(platform);
+  const binDir = options.binDir || (options.homedir ? p.join(options.homedir, '.local', 'bin') : (platform === process.platform ? BIN_DIR : p.join(os.homedir(), '.local', 'bin')));
+  const env = { ...baseEnv };
+  for (const name of Object.keys(env)) {
+    if (/^GRAV_BOT_API_/i.test(name)) delete env[name];
+  }
+  if (win) {
+    const pathKeys = Object.keys(env).filter(k => k.toLowerCase() === 'path');
+    const pathKey = pathKeys[0] || 'Path';
+    const current = env[pathKey] || '';
+    for (const k of pathKeys.slice(1)) delete env[k];
+    env[pathKey] = binDir + p.delimiter + current;
+  } else {
+    env.PATH = binDir + p.delimiter + (env.PATH || '');
+  }
+  return env;
 }
 
 function apiEndpoint() {
@@ -113,11 +193,20 @@ function getCatalog(settings = {}) {
   const models = [...new Set(ids)].slice(0, 100).map(id => model(id, id, 2, ['default']));
   const endpoint = apiEndpoint();
   const available = Boolean(models.length && endpoint);
+  const win = isWindowsPlatform();
   return [
-    cli('agy', 'Antigravity', agyModels(), 'Set the Antigravity CLI path in settings.',
+    cli('agy', 'Antigravity', agyModels(),
+      win ? 'Install agy.exe or set its absolute .exe path in settings (.cmd/.bat wrappers are not used).'
+        : 'Set the Antigravity CLI path in settings.',
       settings.skipPermissions === true ? 'Automatic tools enabled.' : 'Sandboxed plan mode.'),
-    cli('claude', 'Claude Code', claudeModels(), 'Install Claude Code or set GRAV_BOT_CLAUDE_PATH.', 'Text only. Tools disabled.'),
-    cli('codex', 'Codex', codexModels(), 'Install Codex or set GRAV_BOT_CODEX_PATH.', 'Read-only workspace.'),
+    cli('claude', 'Claude Code', claudeModels(),
+      win ? 'Install claude.exe or set GRAV_BOT_CLAUDE_PATH to claude.exe.'
+        : 'Install Claude Code or set GRAV_BOT_CLAUDE_PATH.',
+      'Text only. Tools disabled.'),
+    cli('codex', 'Codex', codexModels(),
+      win ? 'Install codex.exe or set GRAV_BOT_CODEX_PATH to codex.exe.'
+        : 'Install Codex or set GRAV_BOT_CODEX_PATH.',
+      'Read-only workspace.'),
     {
       id: 'compatible', label: 'OpenAI-compatible API', available, models,
       note: available ? 'Text only. Sends context to ' + endpoint.host + '. Output limit 2,048 tokens.'
@@ -232,13 +321,11 @@ async function runProvider(request = {}) {
   try {
     if (platform === 'compatible') return { ...await apiRequest(usedModel, prompt, settings.localLab === true), usedModel };
     const bin = binary(platform, settings);
+    if (!executable(bin)) return failure(provider.note);
     const { args, stdin } = cliRequest(platform, usedModel, effort, prompt, settings);
-    const env = { ...process.env, PATH: BIN_DIR + path.delimiter + (process.env.PATH || '') };
-    for (const name of Object.keys(env)) {
-      if (name.startsWith('GRAV_BOT_API_')) delete env[name];
-    }
+    const env = buildProviderEnv(process.env);
     return await new Promise((resolve, reject) => {
-      const child = execFile(bin, args, { env, cwd, timeout: TIMEOUT, maxBuffer: MAX_BYTES }, (err, stdout) => {
+      const child = execFile(bin, args, { env, cwd, timeout: TIMEOUT, maxBuffer: MAX_BYTES, shell: false, windowsHide: true }, (err, stdout) => {
         // CLI diagnostics may include the entire prompt or account details. Keep
         // them out of chat, and never treat partial output as a successful route.
         if (err?.killed) return resolve(failure(provider.label + ' timed out. Try a smaller task.'));
@@ -253,4 +340,14 @@ async function runProvider(request = {}) {
   }
 }
 
-module.exports = { LOCAL_MODEL, getCatalog, normalizeSelection, validateSelection, runProvider };
+module.exports = {
+  LOCAL_MODEL,
+  getCatalog,
+  normalizeSelection,
+  validateSelection,
+  runProvider,
+  isSafeAbsolutePath,
+  executable,
+  binary,
+  buildProviderEnv
+};

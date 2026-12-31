@@ -245,9 +245,9 @@ function buildFilePillHtml(labelRaw, urlRaw) {
   let cleanUrl = String(urlRaw || '').trim();
   let decodedPath = cleanUrl;
   try {
-    decodedPath = decodeURIComponent(cleanUrl.replace(/^file:\/\//, ''));
+    decodedPath = decodeURIComponent(cleanUrl.replace(/^file:\/\/\/(?=[A-Za-z]:)/, '').replace(/^file:\/\//, ''));
   } catch (e) {}
-  const baseName = decodedPath.split('/').filter(Boolean).pop() || labelRaw || 'file';
+  const baseName = decodedPath.split(/[/\\]/).filter(Boolean).pop() || labelRaw || 'file';
   let cleanLabel = String(labelRaw || baseName)
     .replace(/^`+|`+$/g, '')
     .replace(/&lt;|&gt;/g, '')
@@ -275,7 +275,7 @@ function formatInlineMarkdown(escapedLine) {
   // 1. Markdown links where label may or may not have backticks: [`label`](url) or [label](url)
   s = s.replace(/\[`?([^\]`]+)`?\]\(\s*([^)]+?)\s*\)/g, (_m, label, url) => {
     const rawUrl = url.replace(/&amp;/g, '&').trim();
-    if (rawUrl.startsWith('file://') || rawUrl.startsWith('/') || rawUrl.includes('/workspace/') || /\.(md|html|py|js|css|json|png|webp|svg|jpg)(#L\d+(?:-L?\d+)?)?$/i.test(rawUrl)) {
+    if (rawUrl.startsWith('file://') || rawUrl.startsWith('/') || /^[A-Za-z]:[\\/]/.test(rawUrl) || rawUrl.includes('/workspace/') || rawUrl.includes('\\workspace\\') || /\.(md|html|py|js|css|json|png|webp|svg|jpg)(#L\d+(?:-L?\d+)?)?$/i.test(rawUrl)) {
       const strippedHash = rawUrl.replace(/#L\d+(?:-L?\d+)?$/i, '');
       return buildFilePillHtml(label, strippedHash);
     }
@@ -1281,6 +1281,7 @@ function renderTranscript(forceScrollBottom = false) {
             ? `<span class="status-tag-badge not-working">✕ Not Working</span>`
             : '';
 
+        const revealLabel = document.documentElement.dataset.platform === 'win32' ? 'Explorer' : 'Finder';
         card.innerHTML = `
           <div class="msg-folder-header">
             <div class="msg-folder-title-wrap">
@@ -1291,7 +1292,7 @@ function renderTranscript(forceScrollBottom = false) {
             </div>
             <div style="display:flex; gap:5px;">
               <button type="button" class="secondary-btn sm-btn btn-inspect-att">Inspect</button>
-              <button type="button" class="secondary-btn sm-btn btn-finder-att">Finder</button>
+              <button type="button" class="secondary-btn sm-btn btn-finder-att">${revealLabel}</button>
             </div>
           </div>
           <div style="font-size:11px; color:var(--text-tertiary); font-family:var(--font-mono); word-break:break-all;">
@@ -2120,6 +2121,26 @@ import { setupTeams } from './teams.mjs';
 
 async function init() {
   const initial = await window.gravbot.getInitialState();
+  const platform = window.gravbot.platform || initial.platform || '';
+  document.documentElement.dataset.platform = platform;
+  if (platform === 'win32') {
+    const attachBtn = document.getElementById('btnAttachFolder');
+    if (attachBtn) attachBtn.title = 'Attach Folder or Files (or drag & drop from File Explorer)';
+    const micBtn = document.getElementById('btnMic');
+    if (micBtn) micBtn.title = 'Windows Voice Typing (Win+H)';
+    const revealBtn = document.getElementById('btnRevealFileFinder');
+    if (revealBtn) {
+      revealBtn.textContent = 'Explorer';
+      revealBtn.title = 'Reveal in File Explorer';
+    }
+    const compRevealBtn = document.getElementById('btnComputerRevealFinder');
+    if (compRevealBtn) {
+      compRevealBtn.textContent = 'Explorer';
+      compRevealBtn.title = 'Reveal in File Explorer';
+    }
+    const agyInput = document.getElementById('settingAgyPath');
+    if (agyInput) agyInput.placeholder = 'Absolute path to agy.exe (optional if on PATH)';
+  }
   previewBase = initial.previewBase;
   setupTeams(initial.team);
   state.roster = initial.appState.roster || [];
@@ -2177,13 +2198,13 @@ async function init() {
       e.preventDefault();
       const rawPath = pill.dataset.gbFile || pill.dataset.filePath || '';
       if (!rawPath) return;
-      const clean = rawPath.replace(/^file:\/\//i, '');
-      const baseName = clean.split('/').filter(Boolean).pop() || clean;
+      const clean = rawPath.replace(/^file:\/\/\/(?=[A-Za-z]:)/i, '').replace(/^file:\/\//i, '');
+      const baseName = clean.split(/[/\\]/).filter(Boolean).pop() || clean;
       const matchWs = (state.workspaceFiles || []).find(
-        (f) => f.relPath === clean || f.relPath.endsWith(`/${baseName}`) || f.name === baseName
+        (f) => f.path === clean || f.path?.endsWith(`/${baseName}`) || f.relPath === clean || f.relPath?.endsWith(`/${baseName}`) || f.name === baseName
       );
       if (matchWs) {
-        openComputerTakeoverModal(matchWs.relPath);
+        openComputerTakeoverModal(matchWs.path || matchWs.relPath);
       } else {
         openComputerTakeoverModal(baseName);
       }
@@ -2374,6 +2395,10 @@ async function init() {
 
   btnMic?.addEventListener('click', async () => {
     composerInput.focus();
+    if (platform === 'win32') {
+      showStatusToast('Windows Voice Typing', 'Press Win+H to start dictating in the message box.');
+      return;
+    }
     const result = await window.gravbot.startNativeDictation();
     if (!result.ok) showStatusToast('Dictation unavailable', result.error || 'Use your system dictation shortcut.');
   });

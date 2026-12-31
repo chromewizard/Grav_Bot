@@ -7,7 +7,7 @@ const http = require('http');
 const { execFile } = require('child_process');
 const { LOCAL_MODEL, getCatalog, normalizeSelection, validateSelection, runProvider } = require('./providers');
 const { planTask, estimateCost, pmSkill, selectResponder } = require('./planner');
-const { fileURLToPath } = require('url');
+const { fileURLToPath, pathToFileURL } = require('url');
 
 // Prevent CLI probes (like --help / --version) or duplicate launches from spawning a second Dock icon
 if (process.argv.includes('--help') || process.argv.includes('--version') || process.argv.includes('-v')) {
@@ -28,7 +28,7 @@ const TEAM_TEMPLATE = team.prepare();
 const localLab = team.id === 'local-lab';
 if (localLab) {
   for (const key of Object.keys(process.env)) {
-    if (key.startsWith('GRAV_BOT_API_') || /^(OPENAI|ANTHROPIC|GOOGLE|GEMINI|OLLAMA)_API_KEY$/.test(key)) delete process.env[key];
+    if (/^GRAV_BOT_API_/i.test(key) || /^(OPENAI|ANTHROPIC|GOOGLE|GEMINI|OLLAMA)_API_KEY$/i.test(key)) delete process.env[key];
   }
 }
 const USER_DATA_DIR = team.dir;
@@ -60,7 +60,7 @@ let appState = null;
 let droppedItems = [];
 let appSettings = {
   localLab,
-  agyPath: process.env.GRAV_BOT_AGY_PATH || path.join(HOME, '.local', 'bin', 'agy'),
+  agyPath: process.env.GRAV_BOT_AGY_PATH || (process.platform === 'win32' ? '' : path.join(HOME, '.local', 'bin', 'agy')),
   effort: 'low',
   skipPermissions: false,
   autoRoute: false,
@@ -417,14 +417,15 @@ const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg']);
 
 function resolveVirtualOrWorkspaceFile(relOrAbsPath) {
   const raw = String(relOrAbsPath || '').trim();
-  if (!raw) return { full: '', webRel: '' };
-  const dropped = raw.startsWith('@dropped/');
+  if (!raw || raw.includes('\0')) return { full: '', webRel: '' };
+  const dropped = raw.startsWith('@dropped/') || raw.startsWith('@dropped\\');
   const roots = dropped ? [DROPPED_DIR] : [WORKSPACE_DIR, APP_WORKSPACE_DIR, DROPPED_DIR];
   const local = dropped ? raw.slice('@dropped/'.length) : raw;
   for (const root of roots) {
     const full = path.resolve(root, local);
     const relative = path.relative(root, full);
     if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue;
+    if (process.platform === 'win32' && teams.hasReservedWindowsSegment(relative)) continue;
     if (!fs.existsSync(full)) continue;
     const realRoot = fs.realpathSync(root);
     const realFull = fs.realpathSync(full);
@@ -541,6 +542,18 @@ function scanDirectoryForDropMeta(rootDir, webRelPrefix) {
   return { files, images, htmlFiles, textSnippets, totalSize, fileCount: files.length };
 }
 
+// Reserve distinct working copies even on case-insensitive file systems.
+function freshDropName(base) {
+  const ext = path.extname(base);
+  const stem = ext ? base.slice(0, -ext.length) : base;
+  let name = base;
+  while (fs.lstatSync(path.join(DROPPED_DIR, name), {throwIfNoEntry:false}) ||
+         droppedItems.some(item => item.relPath.toLowerCase() === ('@dropped/' + name).toLowerCase())) {
+    name = stem + '-' + crypto.randomUUID().slice(0, 8) + ext;
+  }
+  return name;
+}
+
 function inspectTargetForDrop(rawTarget, statusTag = '') {
   let cleanPath = String(rawTarget || '').trim();
   if (!cleanPath) return null;
@@ -548,7 +561,7 @@ function inspectTargetForDrop(rawTarget, statusTag = '') {
     try {
       cleanPath = fileURLToPath(cleanPath);
     } catch (e) {
-      cleanPath = decodeURIComponent(cleanPath.replace(/^file:\/\//, ''));
+      return null;
     }
   }
   if (!path.isAbsolute(cleanPath)) {
@@ -570,20 +583,17 @@ function inspectTargetForDrop(rawTarget, statusTag = '') {
   const relToWs = path.relative(WORKSPACE_DIR, cleanPath);
   const relToDrop = path.relative(DROPPED_DIR, cleanPath);
 
-  if (!relToWs.startsWith('..') && !path.isAbsolute(relToWs)) {
+  if (teams.isPathInside(WORKSPACE_DIR, cleanPath)) {
     webRel = relToWs.split(path.sep).join('/');
-  } else if (!relToDrop.startsWith('..') && !path.isAbsolute(relToDrop)) {
+  } else if (teams.isPathInside(DROPPED_DIR, cleanPath)) {
     webRel = `@dropped/${relToDrop.split(path.sep).join('/')}`;
   } else {
-    const safeBase = baseName.replace(/[^a-zA-Z0-9._ -]/g, '_');
-    let destName = safeBase;
-    const candidateDest = path.join(DROPPED_DIR, destName);
-    const existingRecord = droppedItems.find((x) => x.relPath === `@dropped/${destName}` && x.absPath !== cleanPath);
-    if (existingRecord) {
-      const ext = path.extname(safeBase);
-      const stem = ext ? safeBase.slice(0, -ext.length) : safeBase;
-      destName = `${stem}-${hash.slice(0, 5)}${ext}`;
-    }
+    const previous = droppedItems.find(x => x.id === id && x.absPath === cleanPath);
+    const stored = previous?.stagedPath;
+    const canRefresh = stored && path.dirname(stored) === DROPPED_DIR &&
+      previous.relPath === '@dropped/' + path.basename(stored) &&
+      !fs.lstatSync(stored, {throwIfNoEntry:false})?.isSymbolicLink();
+    const destName = canRefresh ? path.basename(stored) : freshDropName(teams.sanitizeFileName(baseName));
     stagedFull = path.join(DROPPED_DIR, destName);
     copyDroppedSafeSync(cleanPath, stagedFull, 0);
     webRel = `@dropped/${destName}`;
@@ -690,7 +700,7 @@ function getWorkspaceFileList(dir = WORKSPACE_DIR, prefix = '', includeDropped =
           path: rel,
           ext,
           url: previewURL(rel),
-          fileUrl: encodeURI(`file://${full}`),
+          fileUrl: pathToFileURL(full).href,
           size: stat.size,
           mtimeMs: stat.mtimeMs
         });
@@ -1069,6 +1079,9 @@ function createMainWindow() {
     } catch (e) {}
   }
 
+  const isMac = process.platform === 'darwin';
+  const windowIcon = !isMac ? path.join(__dirname, 'renderer', 'gravbot-icon.png') : '';
+
   mainWindow = new BrowserWindow({
     show: process.env.GRAV_BOT_SMOKE_TEST !== '1',
     x,
@@ -1078,9 +1091,10 @@ function createMainWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'Grav Bot · ' + team.name,
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 16 },
     backgroundColor: '#141414',
+    ...(isMac
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 16 } }
+      : { autoHideMenuBar: true, ...(windowIcon && fs.existsSync(windowIcon) ? { icon: windowIcon } : {}) }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -1115,8 +1129,12 @@ function createMainWindow() {
   mainWindow.on('move', persistWindowBounds);
 
   // Prevent Electron from navigating away when folders or files are dragged and dropped onto the window
+  const appEntryUrl = pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href;
   mainWindow.webContents.on('will-navigate', (event, navUrl) => {
-    if (!navUrl.endsWith('/renderer/index.html')) {
+    const same = process.platform === 'win32'
+      ? navUrl.toLowerCase() === appEntryUrl.toLowerCase()
+      : navUrl === appEntryUrl;
+    if (!same) {
       event.preventDefault();
     }
   });
@@ -1153,6 +1171,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('gb:get-initial-state', async () => {
     return {
+      platform: process.platform,
       appState,
       appSettings,
       team: {name:team.name,id:team.id,templates:teams.templates,packaged:app.isPackaged},
@@ -1318,7 +1337,7 @@ app.whenReady().then(async () => {
         isImage: false,
         isHtml: false,
         url: '',
-        fileUrl: encodeURI(`file://${full}`),
+        fileUrl: pathToFileURL(full).href,
         content: `Folder: ${webRel}\nTotal files: ${meta.fileCount}\n\n${listing}`
       };
     }
@@ -1326,7 +1345,7 @@ app.whenReady().then(async () => {
     const isImage = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext);
     const isHtml = ext === '.html';
     const url = previewURL(webRel);
-    const fileUrl = encodeURI(`file://${full}`);
+    const fileUrl = pathToFileURL(full).href;
     let content = '';
     if (!isImage || ext === '.svg') {
       try {
@@ -1367,13 +1386,21 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('gb:ingest-dropped-entries', async (_e, { entries = [], statusTag = '' } = {}) => {
-    const roots = new Set();
+    const roots = new Map();
+    const stagedRoots = new Set();
     for (const ent of entries) {
       if (!ent || !ent.relPath) continue;
-      const safeRel = path.normalize(ent.relPath).replace(/^(\.\.(\/|\\|$))+/, '');
-      const topSegment = safeRel.split(path.sep)[0];
-      if (topSegment) roots.add(topSegment);
-      const targetFull = path.join(DROPPED_DIR, safeRel);
+      const safeRel = teams.sanitizeDroppedRelPath(ent.relPath);
+      if (!safeRel) continue;
+      const segments = safeRel.split('/');
+      const sourceRoot = segments[0];
+      if (!roots.has(sourceRoot) || (segments.length === 1 && !ent.isDirectory)) {
+        roots.set(sourceRoot, freshDropName(sourceRoot));
+      }
+      segments[0] = roots.get(sourceRoot);
+      stagedRoots.add(segments[0]);
+      const targetFull = path.resolve(DROPPED_DIR, ...segments);
+      if (!teams.isPathInside(DROPPED_DIR, targetFull)) continue;
       if (ent.isDirectory) {
         fs.mkdirSync(targetFull, { recursive: true });
       } else if (typeof ent.base64 === 'string') {
@@ -1382,7 +1409,7 @@ app.whenReady().then(async () => {
       }
     }
     const ingested = [];
-    for (const rootName of roots) {
+    for (const rootName of stagedRoots) {
       const fullRoot = path.join(DROPPED_DIR, rootName);
       if (fs.existsSync(fullRoot)) {
         const item = inspectTargetForDrop(fullRoot, statusTag);
@@ -1395,10 +1422,20 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('gb:pick-files-or-folders', async (_e, { statusTag = '' } = {}) => {
+    let properties = ['openFile', 'openDirectory', 'multiSelections', 'createDirectory'];
+    if (process.platform === 'win32') {
+      // A combined Windows picker silently prevents the selection of individual files.
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        message: 'What would you like to attach?',
+        buttons: ['Files', 'Folders', 'Cancel'], defaultId: 0, cancelId: 2
+      });
+      if (response !== 0 && response !== 1) return { ok: false, canceled: true };
+      properties = [response === 0 ? 'openFile' : 'openDirectory', 'multiSelections'];
+    }
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'Select Folders or Files to Attach & Inspect in Grav Bot',
+      title: 'Choose attachments for Grav Bot',
       buttonLabel: 'Attach to Grav Bot',
-      properties: ['openFile', 'openDirectory', 'multiSelections', 'createDirectory']
+      properties
     });
     if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
       return { ok: false, canceled: true };
@@ -1430,7 +1467,8 @@ app.whenReady().then(async () => {
       const removed = droppedItems[idx];
       droppedItems.splice(idx, 1);
       saveDroppedManifest();
-      if (removed.stagedPath && removed.stagedPath.startsWith(DROPPED_DIR) && fs.existsSync(removed.stagedPath)) {
+      if (removed.stagedPath && teams.isPathInside(DROPPED_DIR, removed.stagedPath) &&
+          path.resolve(removed.stagedPath) !== path.resolve(DROPPED_DIR) && fs.existsSync(removed.stagedPath)) {
         try {
           fs.rmSync(removed.stagedPath, { recursive: true, force: true });
         } catch (e) {}
@@ -1451,6 +1489,14 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('gb:start-native-dictation', async () => {
+    if (process.platform !== 'darwin') {
+      return {
+        ok: false,
+        error: process.platform === 'win32'
+          ? 'Press Win+H to use Windows Voice Typing in the message box.'
+          : 'Use your system dictation shortcut in the message box.'
+      };
+    }
     try {
       Menu.sendActionToFirstResponder('startDictation:');
       return { ok: true };
@@ -1460,11 +1506,15 @@ app.whenReady().then(async () => {
   });
 
   // Private language-server credential discovery is excluded from the public preview.
+  const voiceHint = process.platform === 'win32'
+    ? 'Press Win+H for Windows Voice Typing in this preview.'
+    : 'Use macOS Dictation for voice input in this preview.';
   for (const channel of ['gb:voice-stream-start', 'gb:voice-stream-chunk', 'gb:voice-stream-stop', 'gb:transcribe-audio']) {
-    ipcMain.handle(channel, async () => ({ ok: false, error: 'Use macOS Dictation for voice input in this preview.' }));
+    ipcMain.handle(channel, async () => ({ ok: false, error: voiceHint }));
   }
 
   ipcMain.handle('gb:open-external-path', async (_e, targetPath) => {
+    if (typeof targetPath !== 'string' || !targetPath.trim()) return { ok: false };
     if (targetPath.startsWith('http://') || targetPath.startsWith('https://')) {
       await shell.openExternal(targetPath);
     } else {

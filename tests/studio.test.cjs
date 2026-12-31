@@ -7,10 +7,10 @@ const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 
-async function studio(t, response = 'Offline test response.', team = 'studio') {
+async function studio(t, response = 'Offline test response.', team = 'studio', platform = 'test', dialog = {}) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'gravbot-test-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const executable = path.join(temp, 'fake-agy');
+  const executable = path.join(temp, process.platform === 'win32' ? 'fake-agy.exe' : 'fake-agy');
   fs.writeFileSync(executable, 'mock', {mode: 0o755});
   const calls = [], handlers = new Map();
   let ready, requestHandler;
@@ -22,7 +22,7 @@ async function studio(t, response = 'Offline test response.', team = 'studio') {
     app: { setName() {}, setPath() {}, requestSingleInstanceLock: () => true, getPath: () => temp,
       on() {}, whenReady: () => ({ then(fn) { ready = Promise.resolve().then(fn); return ready; } }) },
     BrowserWindow: Window, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-    shell: { openPath: async file => file }, nativeImage: {}, Menu: {}, systemPreferences: {}, dialog: {}, screen: {}
+    shell: { openPath: async file => file }, nativeImage: {}, Menu: {}, systemPreferences: {}, dialog, screen: {}
   };
   const context = vm.createContext({
     require(name) {
@@ -38,7 +38,7 @@ async function studio(t, response = 'Offline test response.', team = 'studio') {
       return require(name);
     },
     __dirname: root, console, Buffer, URL, queueMicrotask,
-    process: { argv: [], platform: 'test', env: { GRAV_BOT_TEAM:team, GRAV_BOT_TEAMS_DIR: path.join(temp, 'data'), GRAV_BOT_AGY_PATH: executable }, exit() { throw Error('Unexpected exit'); } },
+    process: { argv: [], platform, env: { GRAV_BOT_TEAM:team, GRAV_BOT_TEAMS_DIR: path.join(temp, 'data'), GRAV_BOT_AGY_PATH: executable }, exit() { throw Error('Unexpected exit'); } },
     setTimeout() { return 0; }, clearTimeout() {}, module: { exports: {} }
   });
   const code = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
@@ -65,9 +65,14 @@ test('workspace resolution rejects traversal, external absolute paths, and symli
   fs.writeFileSync(file, 'example');
   const outside = path.join(s.temp, 'outside.md');
   fs.writeFileSync(outside, 'private');
-  fs.symlinkSync(outside, path.join(s.api.workspace, 'link.md'));
+  const junction = process.platform === 'win32';
+  if (junction) {
+    fs.symlinkSync(s.temp, path.join(s.api.workspace, 'linked'), 'junction');
+  } else {
+    fs.symlinkSync(outside, path.join(s.api.workspace, 'link.md'));
+  }
   assert.equal(s.api.resolveVirtualOrWorkspaceFile('example.md').full, fs.realpathSync(file));
-  for (const p of [outside, '../outside.md', 'link.md', '@dropped/../../outside.md']) {
+  for (const p of [outside, '../outside.md', junction ? 'linked/outside.md' : 'link.md', '@dropped/../../outside.md']) {
     assert.equal(s.api.resolveVirtualOrWorkspaceFile(p).full, '');
   }
 });
@@ -189,4 +194,44 @@ test('the team board travels with the application, independent of the chosen wor
   assert.equal(board, path.join(root, 'Team Board.html'));
   assert.match(fs.readFileSync(board, 'utf8'), /Recursive Learning Audit Bot/);
   assert.equal(instance.calls.length, 0);
+});
+
+test('Windows picker permits files, folders and cancel, with no implicit attachments', async t => {
+  const seen = [];
+  const answers = [0, 1, 2];
+  const s = await studio(t, undefined, 'studio', 'win32', {
+    async showMessageBox(win, options) {
+      assert.deepEqual([...options.buttons], ['Files', 'Folders', 'Cancel']);
+      assert.equal(options.cancelId, 2);
+      return {response: answers.shift()};
+    },
+    async showOpenDialog(win, options) {
+      seen.push([...options.properties]);
+      return {canceled:true, filePaths:[]};
+    }
+  });
+  for (let i = 0; i < 3; i++) assert.equal((await s.handlers.get('gb:pick-files-or-folders')()).canceled, true);
+  assert.deepEqual(seen, [['openFile','multiSelections'], ['openDirectory','multiSelections']]);
+  assert.equal(s.calls.length, 0);
+});
+
+test('dropping same-name attachments keeps separate copies and never overwrites originals', async t => {
+  const s = await studio(t);
+  const first = path.join(s.temp, 'A', 'Report.md');
+  const second = path.join(s.temp, 'B', 'report.md');
+  for (const f of [first, second]) fs.mkdirSync(path.dirname(f));
+  fs.writeFileSync(first, 'one');
+  fs.writeFileSync(second, 'two');
+  const drop = paths => s.handlers.get('gb:ingest-dropped-paths')(null, { paths });
+  const {items:[a, b]} = await drop([first, second]);
+  assert.notEqual(a.relPath.toLowerCase(), b.relPath.toLowerCase());
+  fs.writeFileSync(second, 'two revised');
+  assert.equal((await drop([second])).items[0].relPath, b.relPath);
+  const { items:[c] } = await s.handlers.get('gb:ingest-dropped-entries')(null, {
+    entries:[{relPath:'Report.md', base64:Buffer.from('three').toString('base64')}]
+  });
+  assert.deepEqual([a,b,c].map(row => fs.readFileSync(row.stagedPath,'utf8')), ['one','two revised','three']);
+  await s.handlers.get('gb:remove-dropped-item')(null,{id:b.id});
+  assert.equal(fs.readFileSync(a.stagedPath, 'utf8'), 'one');
+  assert.equal(fs.readFileSync(second, 'utf8'), 'two revised');
 });

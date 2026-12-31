@@ -1,4 +1,4 @@
-GRAV BOT TEAMS    /    0.3.0-preview.1
+GRAV BOT TEAMS    /    0.3.0-preview.2
 Ian McLean  ·  https://github.com/chromewizard/Grav_Bot
 
 1   Try the five-file exercise
@@ -12,8 +12,12 @@ Ian McLean  ·  https://github.com/chromewizard/Grav_Bot
     Retire check removes it. The board uses local rules. No AI runs.
     If you want to keep a copy of your work, choose Export notes.
 
-2   Open the Mac app
-    The app needs an Apple silicon Mac and macOS 13 or later. Unzip the
+2   Open the app
+    Windows x64 users can follow docs/WINDOWS.md. Extract the full
+    Windows archive, then open Grav Bot Teams.exe. Keep all Windows
+    protections enabled. This preview has no Grav Bot publisher signature.
+
+    On Mac, use Apple silicon and macOS 13 or later. Unzip the
     download before opening Grav Bot Teams.app. You can move the app to
     Applications. The four optional .command shortcuts open individual
     teams. You can also use Teams inside the app.

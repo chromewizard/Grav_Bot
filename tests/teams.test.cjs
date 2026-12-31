@@ -29,10 +29,11 @@ test('reject linked profiles and settings paths',t=>{
   const {get,root}=profiles(t);
   const a=get('editorial');
   a.prepare();
-  fs.symlinkSync(a.dir,path.join(root,'other'));
+  const linkType=process.platform==='win32'?'junction':undefined;
+  fs.symlinkSync(a.dir,path.join(root,'other'),linkType);
   assert.throws(()=>get('other'));
   const b=get('desktop');
-  fs.symlinkSync(path.join(a.dir,'workspace'),path.join(b.dir,'workspace'));
+  fs.symlinkSync(path.join(a.dir,'workspace'),path.join(b.dir,'workspace'),linkType);
   assert.throws(()=>b.prepare());
 });
 test('teams have the right roles, groups and blank transcripts',()=>{

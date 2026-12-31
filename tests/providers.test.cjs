@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFile: realExecFile } = require('node:child_process');
 const { getCatalog, normalizeSelection, validateSelection, runProvider } = require('../providers');
 
 const names = ['GRAV_BOT_AGY_PATH', 'GRAV_BOT_CLAUDE_PATH', 'GRAV_BOT_CODEX_PATH',
@@ -12,14 +13,25 @@ let saved, cwd, fake;
 beforeEach(() => {
   saved = Object.fromEntries(names.map(key => [key, process.env[key]]));
   cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'grav-providers-'));
-  fake = path.join(cwd, 'fake-cli');
-  fs.writeFileSync(fake, '#!/bin/sh\ncat\n', { mode: 0o755 });
+  fake = path.join(cwd, process.platform === 'win32' ? 'fake-cli.exe' : 'fake-cli');
+  fs.writeFileSync(fake, process.platform === 'win32' ? 'stub' : '#!/bin/sh\ncat\n', { mode: 0o755 });
   Object.assign(process.env, {
     GRAV_BOT_AGY_PATH: fake, GRAV_BOT_CLAUDE_PATH: fake, GRAV_BOT_CODEX_PATH: fake,
     GRAV_BOT_API_KEY: 'test-only-secret', GRAV_BOT_API_MODELS: 'test:local,org/test-2,test:local',
     GRAV_BOT_API_BASE: 'http://127.0.0.1:11434/v1/', CODEX_HOME: cwd
   });
 });
+
+function pipeExecFileForPlatform(expectedBin) {
+  if (process.platform !== 'win32') return undefined;
+  return (bin, args, options, cb) => {
+    assert.equal(bin, expectedBin);
+    assert.equal(options.shell, false);
+    assert.equal(options.windowsHide, true);
+    assert.ok(Array.isArray(args));
+    return realExecFile(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], options, cb);
+  };
+}
 afterEach(() => {
   for (const name of names) {
     if (saved[name] === undefined) delete process.env[name];
@@ -70,6 +82,8 @@ test('CLI dispatch pins exact IDs and uses safe modes without sending API secret
     assert.equal(c.bin, fake);
     assert.equal(c.options.cwd, cwd);
     assert.equal(c.options.env.GRAV_BOT_API_KEY, undefined);
+    assert.equal(c.options.shell, false);
+    assert.equal(c.options.windowsHide, true);
     assert.ok(c.options.timeout > 0);
     assert.ok(!c.args.some(x => x.includes('dangerously')));
     assert.ok(!c.args.includes('test'));
@@ -90,14 +104,16 @@ test('CLI dispatch pins exact IDs and uses safe modes without sending API secret
 
 test('Antigravity pipes large private prompts instead of putting them in argv', async () => {
   const prompt = 'review this\n' + 'abcα '.repeat(60000) + 'end';
-  const result = await runProvider({ platform: 'agy', model: 'gemini-4-neon', effort: 'high', prompt, cwd });
+  const execFile = pipeExecFileForPlatform(fake);
+  const result = await runProvider({ platform: 'agy', model: 'gemini-4-neon', effort: 'high', prompt, cwd, ...(execFile ? { execFile } : {}) });
   assert.equal(result.ok, true);
   assert.equal(result.text === prompt, true);
 });
 
 test('read-only CLI runner sends multiline input via stdin to a real local stub', async () => {
   const prompt = 'One line\n$HOME and quotes " stay literal';
-  const result = await runProvider({ platform: 'claude', model: 'claude-sonnet-5-5', effort: 'low', prompt, cwd });
+  const execFile = pipeExecFileForPlatform(fake);
+  const result = await runProvider({ platform: 'claude', model: 'claude-sonnet-5-5', effort: 'low', prompt, cwd, ...(execFile ? { execFile } : {}) });
   assert.deepEqual(result, { ok: true, text: prompt, usedModel: 'claude-sonnet-5-5' });
 });
 

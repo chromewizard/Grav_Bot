@@ -13,8 +13,9 @@
   --accent-blue: #1084FE;
   --accent-green: #00C972;
   --accent-red: #FF263C;
-  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
-  --font-mono: 'SF Mono', Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+  --font-mono: 'SF Mono', Menlo, 'Cascadia Mono', Consolas, monospace;
+  color-scheme: dark;
 }
 
 * {
@@ -60,6 +61,16 @@ html, body {
   align-items: center;
   justify-content: space-between;
   -webkit-app-region: drag;
+}
+
+:root[data-platform="win32"] .sidebar-titlebar {
+  height: 40px;
+  padding: 0 12px;
+  -webkit-app-region: no-drag;
+}
+
+:root[data-platform="win32"] .sand-header {
+  -webkit-app-region: no-drag;
 }
 
 .sidebar-top-actions {

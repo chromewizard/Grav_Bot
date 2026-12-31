@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('gravbot', {
+  platform: process.platform,
   listTeams: () => ipcRenderer.invoke('gb:list-teams'),
   openTeam: request => ipcRenderer.invoke('gb:open-team',request),
   openBoard: () => ipcRenderer.invoke('gb:open-board'),

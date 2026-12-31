@@ -124,7 +124,8 @@ let win;
 function finish(error) {
   if (error) console.error(error);
   if (win && !win.isDestroyed()) win.destroy();
-  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  // Chromium holds Windows profile files open until the Electron process exits.
+  if (process.platform !== 'win32') fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   if (!error) console.log('PASS · Offline board, two-pass audits, approval, persistence, deck isolation and mobile layout.');
   app.exit(error ? 1 : 0);
 }

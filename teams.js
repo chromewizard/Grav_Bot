@@ -12,12 +12,63 @@ const templates = {
   blank: 'Just the PM'
 };
 const defaults = ['studio', 'editorial', 'engineering', 'desktop', 'local-lab'];
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
 
-function slug(value) {
+function isWindowsReservedName(name) {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim().replace(/[. ]+$/, '');
+  return WINDOWS_RESERVED.test(trimmed);
+}
+
+function hasReservedWindowsSegment(relPath) {
+  return String(relPath || '').split(/[/\\]+/).filter(Boolean).some(seg => isWindowsReservedName(seg));
+}
+
+function sanitizeFileName(name) {
+  const base = String(name || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/[^a-zA-Z0-9._ -]/g, '_')
+    .replace(/[. ]+$/, '');
+  if (!base || base === '.' || base === '..' || isWindowsReservedName(base)) {
+    return '_' + (base && base !== '.' && base !== '..' ? base : 'item');
+  }
+  return base;
+}
+
+function sanitizeDroppedRelPath(relPath) {
+  if (typeof relPath !== 'string' || relPath.includes('\0')) return '';
+  const raw = relPath.trim();
+  if (!raw || /^[A-Za-z]:/.test(raw) || raw.startsWith('\\\\') || raw.startsWith('//') || raw.startsWith('/')) {
+    return '';
+  }
+  const parts = raw.split(/[/\\]+/).filter(Boolean);
+  if (parts.length === 0) return '';
+  const safeParts = [];
+  for (const part of parts) {
+    if (part === '.' || part === '..') return '';
+    const clean = part
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .replace(/[. ]+$/, '');
+    if (!clean || clean === '.' || clean === '..') return '';
+    safeParts.push(isWindowsReservedName(clean) ? '_' + clean : clean);
+  }
+  return safeParts.join('/');
+}
+
+function isPathInside(rootDir, targetPath, pathMod = path) {
+  const rel = pathMod.relative(pathMod.resolve(rootDir), pathMod.resolve(targetPath));
+  return rel !== '..' && !rel.startsWith('..' + pathMod.sep) && !pathMod.isAbsolute(rel);
+}
+
+function slug(value, platform = process.platform) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9 -]{0,31}$/.test(value)) {
     throw Error('Use 1–32 letters, numbers, spaces or hyphens. Start with a letter or number.');
   }
-  return value.toLowerCase().replace(/[- ]+/g, '-').replace(/-$/, '');
+  const normalized = value.toLowerCase().replace(/[- ]+/g, '-').replace(/-$/, '');
+  if (platform === 'win32' && isWindowsReservedName(normalized)) {
+    throw Error('Choose a different team name. That name is reserved on Windows.');
+  }
+  return normalized;
 }
 function label(id) { return id.replace(/-/g, ' ').replace(/\b[a-z]/g, c => c.toUpperCase()); }
 function directory(folder) {
@@ -39,6 +90,9 @@ function currentTeam(app, argv, env) {
   const session = directory(path.join(dir,'electron'));
   const name = label(id);
   app.setName('Grav Bot · ' + name);
+  if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+    app.setAppUserModelId('com.chromewizard.gravbot.teams');
+  }
   app.setPath('userData',session);
   app.setPath('sessionData',session);
   app.setPath('logs',directory(path.join(dir,'logs')));
@@ -56,9 +110,12 @@ function currentTeam(app, argv, env) {
     return id === 'local-lab' ? 'desktop' : template;
   }
   function list() {
-    const saved = fs.readdirSync(root,{withFileTypes:true}).filter(e =>
-      e.isDirectory() && /^[a-z0-9][a-z0-9-]{0,31}$/.test(e.name) && e.name === slug(e.name) &&
-      fs.existsSync(path.join(root,e.name,'template.txt'))).map(e=>e.name).sort();
+    const saved = fs.readdirSync(root,{withFileTypes:true}).filter(e => {
+      if (!e.isDirectory() || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(e.name)) return false;
+      try {
+        return e.name === slug(e.name) && fs.existsSync(path.join(root,e.name,'template.txt'));
+      } catch { return false; }
+    }).map(e=>e.name).sort();
     return [...new Set([...defaults,...saved])].map(id=>({ id, name:label(id) }));
   }
   return {id, name, root, dir, prepare, list};
@@ -74,9 +131,10 @@ async function launch(app, team, request) {
     if (!existing && fs.existsSync(path.join(team.root,id))) throw Error('Choose a different name.');
     const args = [...(app.isPackaged ? [] : [app.getAppPath()]), '--team=' + id];
     const env = {...process.env};
-    if (id === 'local-lab') {
-      for(const key of Object.keys(env)) {
-        if (key.startsWith('GRAV_BOT_API_') || /^(OPENAI|ANTHROPIC|GOOGLE|GEMINI|OLLAMA)_API_KEY$/.test(key)) delete env[key];
+    for (const key of Object.keys(env)) {
+      if (/^GRAV_BOT_(?:TEAM|TEAM_TEMPLATE|TEAMS_DIR)$/i.test(key)) delete env[key];
+      if (id === 'local-lab' && (/^GRAV_BOT_API_/i.test(key) || /^(OPENAI|ANTHROPIC|GOOGLE|GEMINI|OLLAMA)_API_KEY$/i.test(key))) {
+        delete env[key];
       }
     }
     const child = spawn(process.execPath, args, {
@@ -144,4 +202,15 @@ function seedTeam(state,template) {
   }
   return {...state,roster,transcripts:Object.fromEntries(roster.map(b=>[b.id,[]]))};
 }
-module.exports={ currentTeam, templates, launch, seedTeam, slug };
+module.exports={
+  currentTeam,
+  templates,
+  launch,
+  seedTeam,
+  slug,
+  isWindowsReservedName,
+  hasReservedWindowsSegment,
+  sanitizeFileName,
+  sanitizeDroppedRelPath,
+  isPathInside
+};

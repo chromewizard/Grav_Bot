@@ -2,15 +2,24 @@
 
 Open several AI teams side by side. Give one specialist the floor in a shared room, review a PM's proposed assignments and ask the **Recursive Learning Audit Bot** what the evidence actually supports.
 
-**[Download Grav Bot Teams for Apple silicon Mac](https://github.com/chromewizard/Grav_Bot/releases/download/v0.3.0-preview.1/Grav-Bot-Teams-0.3.0-preview.1-macOS-arm64.zip)** · **[Download the standalone Team Board](https://github.com/chromewizard/Grav_Bot/releases/download/v0.3.0-preview.1/Grav-Bot-Team-Board.html)** · [Release notes and checksums](https://github.com/chromewizard/Grav_Bot/releases/tag/v0.3.0-preview.1)
+**[Download for Windows x64](https://github.com/chromewizard/Grav_Bot/releases/download/v0.3.0-preview.2/Grav-Bot-Teams-0.3.0-preview.2-Windows-x64.zip)** · **[Download for Apple silicon Mac](https://github.com/chromewizard/Grav_Bot/releases/download/v0.3.0-preview.1/Grav-Bot-Teams-0.3.0-preview.1-macOS-arm64.zip)** · **[Download the standalone Team Board](https://github.com/chromewizard/Grav_Bot/releases/download/v0.3.0-preview.1/Grav-Bot-Team-Board.html)**
+
+[Windows notes and checksum](https://github.com/chromewizard/Grav_Bot/releases/tag/v0.3.0-preview.2) · [Mac and board notes and checksums](https://github.com/chromewizard/Grav_Bot/releases/tag/v0.3.0-preview.1)
 
 | To try | What to open |
 | --- | --- |
 | **The exercise from [Ian’s article](https://www.linkedin.com/pulse/before-you-let-ai-organize-your-desktop-try-fool-two-words-ian-mclean-98asc/)** | Open the downloaded HTML file in a desktop browser. No account, installation, model or real files required. |
-| **The full desktop preview** | Unzip the Mac download and open **Grav Bot Teams.app**. Requires Apple silicon and macOS 13 or later. Includes the board and optional team launchers. |
-| **A source build** | [Download the source ZIP](https://github.com/chromewizard/Grav_Bot/archive/refs/tags/v0.3.0-preview.1.zip) and follow the [build instructions](#run-from-source-on-macos). |
+| **Windows 10 or 11 on x64** | Choose **Extract All**, open the extracted folder and launch **Grav Bot Teams.exe**. See the [Windows guide](docs/WINDOWS.md) for setup and source builds. |
+| **Apple silicon Mac** | Unzip the Mac download and open **Grav Bot Teams.app**. Requires Apple silicon and macOS 13 or later. Includes the board and optional team launchers. |
+| **Mac source** | [Download the source ZIP](https://github.com/chromewizard/Grav_Bot/archive/refs/tags/v0.3.0-preview.1.zip) and follow the [build instructions](#run-from-source-on-macos). |
 
 **Preview 0.3.0-preview.1.** The Mac app is signed locally and has no Apple notarization. macOS may block it. Keep your security settings enabled. You can use the standalone board or run the source yourself.
+
+## Windows x64 preview · 0.3.0-preview.2
+
+On a Windows 10 or 11 x64 PC, extract the entire Windows ZIP, then open **Grav Bot Teams.exe**. Keep the runtime files together. This preview has no Grav Bot publisher signature. Keep Windows protections enabled. You can open **Team Board.html** independently in a browser.
+
+See the [Windows guide](docs/WINDOWS.md) for local setup, profile locations and testing from this source tree. The Mac and browser links above point to the original preview.
 
 ## Try a team without an API key
 

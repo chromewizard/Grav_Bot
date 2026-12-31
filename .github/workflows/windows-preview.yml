@@ -1,0 +1,58 @@
+name: Windows x64 preview
+on:
+  push:
+    branches: [preview/windows-x64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Preserve source file bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Check syntax
+        run: npm run check
+      - name: Run offline tests
+        run: npm test
+      - name: Check the Studio interface
+        run: npm run test:ui
+      - name: Verify the standalone board and audit flow
+        run: npm run test:board
+      - name: Exercise four concurrent teams and reopening
+        run: npm run test:teams
+      - name: Package the pinned Windows x64 runtime
+        run: |
+          $runtime = Join-Path $env:RUNNER_TEMP 'electron-win32-x64.zip'
+          Invoke-WebRequest 'https://github.com/electron/electron/releases/download/v45.1.0/electron-v45.1.0-win32-x64.zip' -OutFile $runtime
+          python scripts/package_windows.py . $runtime dist
+      - name: Verify checksum and launch the packaged Windows executable
+        run: |
+          $zip = @(Get-ChildItem -LiteralPath dist -Filter '*-Windows-x64.zip' -File)
+          if ($zip.Count -ne 1) { throw 'Expected a single portable archive.' }
+          ./scripts/test-windows.ps1 -PortableZip $zip[0].FullName
+      - name: Save the tested ZIP and checksum
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Grav-Bot-Teams-Windows-x64
+          path: |
+            dist/*-Windows-x64.zip
+            dist/*-Windows-x64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
